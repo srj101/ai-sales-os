@@ -1,3 +1,7 @@
+pub mod playwright;
+
+pub use playwright::*;
+
 use domain::{DomainError, DomainResult};
 use scraper::{Html, Selector};
 use security::validate_public_url;

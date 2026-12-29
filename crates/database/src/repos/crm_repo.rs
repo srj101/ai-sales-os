@@ -134,6 +134,36 @@ impl CrmRepo {
             .collect())
     }
 
+    pub async fn list_notes(&self, entity_type: &str, entity_id: &str) -> DomainResult<Vec<Note>> {
+        let rows = sqlx::query(
+            "SELECT * FROM notes WHERE entity_type = ? AND entity_id = ? ORDER BY created_at DESC",
+        )
+        .bind(entity_type)
+        .bind(entity_id)
+        .fetch_all(self.db.pool())
+        .await
+        .map_err(map_sqlx_err)?;
+        Ok(rows
+            .iter()
+            .map(|r| Note {
+                id: r.get("id"),
+                entity_type: r.get("entity_type"),
+                entity_id: r.get("entity_id"),
+                content: r.get("content"),
+                created_at: r.get("created_at"),
+            })
+            .collect())
+    }
+
+    pub async fn complete_task(&self, id: &str) -> DomainResult<()> {
+        sqlx::query("UPDATE tasks SET status = 'completed' WHERE id = ?")
+            .bind(id)
+            .execute(self.db.pool())
+            .await
+            .map_err(map_sqlx_err)?;
+        Ok(())
+    }
+
     pub async fn add_note(&self, note: &Note) -> DomainResult<()> {
         sqlx::query(
             "INSERT INTO notes (id, entity_type, entity_id, content, created_at) VALUES (?, ?, ?, ?, ?)",

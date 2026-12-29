@@ -1,7 +1,7 @@
 use crate::{map_sqlx_err, Database};
 use domain::{
     new_id, now_iso, ActivityFeedItem, AiProviderConfig, CampaignMetric, DashboardSummary,
-    DomainResult, PipelineMetric, ServiceOffering,
+    DiscoveryRun, DomainResult, PipelineMetric, ServiceOffering,
 };
 use sqlx::Row;
 
@@ -88,6 +88,105 @@ impl AgencyRepo {
                 is_local: r.get::<i64, _>("is_local") != 0,
                 enabled: r.get::<i64, _>("enabled") != 0,
                 created_at: r.get("created_at"),
+            })
+            .collect())
+    }
+
+    pub async fn upsert_ai_provider(&self, cfg: &AiProviderConfig) -> DomainResult<()> {
+        sqlx::query(
+            "INSERT INTO ai_provider_configs (
+                id, name, provider_type, base_url, default_model, keychain_reference,
+                is_local, enabled, created_at
+             ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+             ON CONFLICT(id) DO UPDATE SET
+                name = excluded.name,
+                provider_type = excluded.provider_type,
+                base_url = excluded.base_url,
+                default_model = excluded.default_model,
+                keychain_reference = COALESCE(excluded.keychain_reference, ai_provider_configs.keychain_reference),
+                is_local = excluded.is_local,
+                enabled = excluded.enabled",
+        )
+        .bind(&cfg.id)
+        .bind(&cfg.name)
+        .bind(&cfg.provider_type)
+        .bind(&cfg.base_url)
+        .bind(&cfg.default_model)
+        .bind(&cfg.keychain_reference)
+        .bind(cfg.is_local as i64)
+        .bind(cfg.enabled as i64)
+        .bind(&cfg.created_at)
+        .execute(self.db.pool())
+        .await
+        .map_err(map_sqlx_err)?;
+        Ok(())
+    }
+
+    pub async fn set_setting(&self, key: &str, value: serde_json::Value) -> DomainResult<()> {
+        sqlx::query(
+            "INSERT INTO app_settings (key, value_json, updated_at) VALUES (?, ?, ?)
+             ON CONFLICT(key) DO UPDATE SET value_json = excluded.value_json, updated_at = excluded.updated_at",
+        )
+        .bind(key)
+        .bind(value.to_string())
+        .bind(now_iso())
+        .execute(self.db.pool())
+        .await
+        .map_err(map_sqlx_err)?;
+        Ok(())
+    }
+
+    pub async fn get_setting(&self, key: &str) -> DomainResult<Option<serde_json::Value>> {
+        let raw: Option<String> = sqlx::query_scalar("SELECT value_json FROM app_settings WHERE key = ?")
+            .bind(key)
+            .fetch_optional(self.db.pool())
+            .await
+            .map_err(map_sqlx_err)?;
+        Ok(raw.and_then(|s| serde_json::from_str(&s).ok()))
+    }
+
+    pub async fn save_discovery_run(&self, run: &DiscoveryRun) -> DomainResult<()> {
+        sqlx::query(
+            "INSERT INTO discovery_runs (id, source_id, status, started_at, completed_at, records_found, records_imported, error_message)
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+             ON CONFLICT(id) DO UPDATE SET
+                status = excluded.status,
+                completed_at = excluded.completed_at,
+                records_found = excluded.records_found,
+                records_imported = excluded.records_imported,
+                error_message = excluded.error_message",
+        )
+        .bind(&run.id)
+        .bind(&run.source_id)
+        .bind(&run.status)
+        .bind(&run.started_at)
+        .bind(&run.completed_at)
+        .bind(run.records_found)
+        .bind(run.records_imported)
+        .bind(&run.error_message)
+        .execute(self.db.pool())
+        .await
+        .map_err(map_sqlx_err)?;
+        Ok(())
+    }
+
+    pub async fn list_discovery_runs(&self, limit: i64) -> DomainResult<Vec<DiscoveryRun>> {
+        let rows = sqlx::query("SELECT * FROM discovery_runs ORDER BY started_at DESC LIMIT ?")
+            .bind(limit)
+            .fetch_all(self.db.pool())
+            .await
+            .map_err(map_sqlx_err)?;
+        Ok(rows
+            .iter()
+            .map(|r| DiscoveryRun {
+                id: r.get("id"),
+                source_id: r.get("source_id"),
+                status: r.get("status"),
+                started_at: r.get("started_at"),
+                completed_at: r.get("completed_at"),
+                records_found: r.get("records_found"),
+                records_imported: r.get("records_imported"),
+                error_message: r.get("error_message"),
             })
             .collect())
     }

@@ -98,6 +98,12 @@ impl Database {
             .execute(&self.pool)
             .await
             .map_err(|e| DomainError::Storage(format!("backup failed: {e}")))?;
+        if !dest.exists() {
+            return Err(DomainError::Storage(format!(
+                "backup command completed without creating '{}' (in-memory databases require file-backed SQLite)",
+                dest.display()
+            )));
+        }
         Ok(())
     }
 

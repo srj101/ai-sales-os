@@ -6,10 +6,15 @@ license.workspace = true
 
 [dependencies]
 ai_engine.workspace = true
+chrono.workspace = true
 compliance.workspace = true
 database.workspace = true
 domain.workspace = true
+rustls.workspace = true
+rustls-pki-types.workspace = true
 security.workspace = true
 sequence_engine.workspace = true
 serde.workspace = true
 tokio.workspace = true
+tokio-rustls.workspace = true
+webpki-roots.workspace = true

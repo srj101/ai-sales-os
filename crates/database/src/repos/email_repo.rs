@@ -1,8 +1,8 @@
 use crate::{map_sqlx_err, Database};
 use domain::{
-    compute_draft_hash, new_id, now_iso, Campaign, DnsCheck, DomainError, DomainRecord,
-    DomainResult, EmailAccount, EmailThread, InboundMessage, OutboundMessage, SendAttempt, Sequence,
-    SequenceEnrollment, SequenceStep,
+    compute_draft_hash, new_id, now_iso, Campaign, CampaignTarget, DnsCheck, DomainError,
+    DomainRecord, DomainResult, EmailAccount, EmailTemplate, EmailThread, InboundMessage,
+    OutboundMessage, SendAttempt, Sequence, SequenceEnrollment, SequenceStep,
 };
 use sqlx::Row;
 
@@ -81,6 +81,154 @@ impl EmailRepo {
             .await
             .map_err(map_sqlx_err)?;
         Ok(())
+    }
+
+    pub async fn delete_account(&self, id: &str) -> DomainResult<()> {
+        sqlx::query("DELETE FROM email_accounts WHERE id = ?")
+            .bind(id)
+            .execute(self.db.pool())
+            .await
+            .map_err(map_sqlx_err)?;
+        Ok(())
+    }
+
+    pub async fn list_outbound_messages(&self, limit: i64) -> DomainResult<Vec<OutboundMessage>> {
+        let rows = sqlx::query("SELECT * FROM outbound_messages ORDER BY created_at DESC LIMIT ?")
+            .bind(limit)
+            .fetch_all(self.db.pool())
+            .await
+            .map_err(map_sqlx_err)?;
+        Ok(rows.iter().map(row_to_outbound).collect())
+    }
+
+    pub async fn create_template(&self, tpl: &EmailTemplate) -> DomainResult<EmailTemplate> {
+        sqlx::query(
+            "INSERT INTO email_templates (id, name, subject, html_body, text_body, version, created_at)
+             VALUES (?, ?, ?, ?, ?, ?, ?)",
+        )
+        .bind(&tpl.id)
+        .bind(&tpl.name)
+        .bind(&tpl.subject)
+        .bind(&tpl.html_body)
+        .bind(&tpl.text_body)
+        .bind(tpl.version)
+        .bind(&tpl.created_at)
+        .execute(self.db.pool())
+        .await
+        .map_err(map_sqlx_err)?;
+        Ok(tpl.clone())
+    }
+
+    pub async fn list_templates(&self) -> DomainResult<Vec<EmailTemplate>> {
+        let rows = sqlx::query("SELECT * FROM email_templates ORDER BY created_at DESC")
+            .fetch_all(self.db.pool())
+            .await
+            .map_err(map_sqlx_err)?;
+        Ok(rows
+            .iter()
+            .map(|r| EmailTemplate {
+                id: r.get("id"),
+                name: r.get("name"),
+                subject: r.get("subject"),
+                html_body: r.get("html_body"),
+                text_body: r.get("text_body"),
+                version: r.get("version"),
+                created_at: r.get("created_at"),
+            })
+            .collect())
+    }
+
+    pub async fn list_sequences(&self, campaign_id: Option<&str>) -> DomainResult<Vec<Sequence>> {
+        let rows = if let Some(cid) = campaign_id {
+            sqlx::query("SELECT * FROM sequences WHERE campaign_id = ? ORDER BY created_at DESC")
+                .bind(cid)
+                .fetch_all(self.db.pool())
+                .await
+                .map_err(map_sqlx_err)?
+        } else {
+            sqlx::query("SELECT * FROM sequences ORDER BY created_at DESC")
+                .fetch_all(self.db.pool())
+                .await
+                .map_err(map_sqlx_err)?
+        };
+        Ok(rows
+            .iter()
+            .map(|r| Sequence {
+                id: r.get("id"),
+                campaign_id: r.get("campaign_id"),
+                name: r.get("name"),
+                active: r.get::<i64, _>("active") != 0,
+                created_at: r.get("created_at"),
+            })
+            .collect())
+    }
+
+    pub async fn list_sequence_steps(&self, sequence_id: &str) -> DomainResult<Vec<SequenceStep>> {
+        let rows = sqlx::query(
+            "SELECT * FROM sequence_steps WHERE sequence_id = ? ORDER BY step_order ASC",
+        )
+        .bind(sequence_id)
+        .fetch_all(self.db.pool())
+        .await
+        .map_err(map_sqlx_err)?;
+        Ok(rows
+            .iter()
+            .map(|r| SequenceStep {
+                id: r.get("id"),
+                sequence_id: r.get("sequence_id"),
+                step_order: r.get("step_order"),
+                action_type: r.get("action_type"),
+                delay_seconds: r.get("delay_seconds"),
+                configuration_json: r.get("configuration_json"),
+            })
+            .collect())
+    }
+
+    pub async fn set_sequence_active(&self, sequence_id: &str, active: bool) -> DomainResult<()> {
+        sqlx::query("UPDATE sequences SET active = ? WHERE id = ?")
+            .bind(active as i64)
+            .bind(sequence_id)
+            .execute(self.db.pool())
+            .await
+            .map_err(map_sqlx_err)?;
+        Ok(())
+    }
+
+    pub async fn add_campaign_target(&self, campaign_id: &str, contact_id: &str) -> DomainResult<CampaignTarget> {
+        let id = new_id();
+        sqlx::query(
+            "INSERT INTO campaign_targets (id, campaign_id, contact_id, status)
+             VALUES (?, ?, ?, 'pending_review')
+             ON CONFLICT(campaign_id, contact_id) DO NOTHING",
+        )
+        .bind(&id)
+        .bind(campaign_id)
+        .bind(contact_id)
+        .execute(self.db.pool())
+        .await
+        .map_err(map_sqlx_err)?;
+        let r = sqlx::query("SELECT * FROM campaign_targets WHERE campaign_id = ? AND contact_id = ?")
+            .bind(campaign_id)
+            .bind(contact_id)
+            .fetch_one(self.db.pool())
+            .await
+            .map_err(map_sqlx_err)?;
+        Ok(CampaignTarget {
+            id: r.get("id"),
+            campaign_id: r.get("campaign_id"),
+            contact_id: r.get("contact_id"),
+            status: r.get("status"),
+            approved_at: r.get("approved_at"),
+        })
+    }
+
+    pub async fn find_contact_id_by_email(&self, email: &str) -> DomainResult<Option<String>> {
+        let normalized = domain::normalize_email(email);
+        sqlx::query_scalar("SELECT id FROM contacts WHERE LOWER(email) = ? LIMIT 1")
+            .bind(normalized)
+            .fetch_optional(self.db.pool())
+            .await
+            .map_err(map_sqlx_err)
     }
 
     pub async fn add_domain(&self, domain_name: &str) -> DomainResult<DomainRecord> {

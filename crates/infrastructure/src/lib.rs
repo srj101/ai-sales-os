@@ -1,3 +1,7 @@
+pub mod memory;
+
+pub use memory::*;
+
 use domain::{DomainError, DomainResult, WorkerConfig};
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};

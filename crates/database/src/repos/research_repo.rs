@@ -149,6 +149,30 @@ impl ResearchRepo {
             .collect())
     }
 
+    pub async fn list_evidence_for_report(&self, report_id: &str) -> DomainResult<Vec<ResearchEvidence>> {
+        let rows = sqlx::query(
+            "SELECT * FROM research_evidence WHERE report_id = ? ORDER BY captured_at DESC",
+        )
+        .bind(report_id)
+        .fetch_all(self.db.pool())
+        .await
+        .map_err(map_sqlx_err)?;
+        Ok(rows
+            .iter()
+            .map(|r| ResearchEvidence {
+                id: r.get("id"),
+                report_id: r.get("report_id"),
+                finding_type: r.get("finding_type"),
+                statement: r.get("statement"),
+                source_url: r.get("source_url"),
+                excerpt: r.get("excerpt"),
+                confidence: r.get("confidence"),
+                evidence_type: r.get("evidence_type"),
+                captured_at: r.get("captured_at"),
+            })
+            .collect())
+    }
+
     pub async fn update_opportunity_status(&self, id: &str, status: &str) -> DomainResult<()> {
         sqlx::query("UPDATE opportunities SET status = ?, updated_at = ? WHERE id = ?")
             .bind(status)

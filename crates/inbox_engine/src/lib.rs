@@ -1,3 +1,7 @@
+pub mod imap;
+
+pub use imap::*;
+
 use ai_engine::classify_reply_heuristic;
 use compliance::ComplianceService;
 use database::{Database, EmailRepo};
