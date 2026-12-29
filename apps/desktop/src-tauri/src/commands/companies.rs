@@ -1,6 +1,61 @@
 use crate::state::AppState;
-use domain::{Company, Contact, EmailVerificationRecord, Opportunity, ResearchReport};
+use domain::{
+    Company, Contact, DiscoveryRun, EmailVerificationRecord, Opportunity, ResearchEvidence,
+    ResearchReport,
+};
 use tauri::State;
+
+#[tauri::command]
+pub async fn list_discovery_runs(
+    limit: Option<i64>,
+    state: State<'_, AppState>,
+) -> Result<Vec<DiscoveryRun>, String> {
+    state
+        .services
+        .list_discovery_runs(limit.unwrap_or(25))
+        .await
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub async fn list_research_evidence(
+    report_id: String,
+    state: State<'_, AppState>,
+) -> Result<Vec<ResearchEvidence>, String> {
+    state
+        .services
+        .list_research_evidence(&report_id)
+        .await
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub async fn add_contact(
+    company_id: String,
+    full_name: String,
+    job_title: Option<String>,
+    email: Option<String>,
+    country: Option<String>,
+    state: State<'_, AppState>,
+) -> Result<Contact, String> {
+    state
+        .services
+        .add_contact(company_id, full_name, job_title, email, country)
+        .await
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub async fn discover_contacts_from_website(
+    company_id: String,
+    state: State<'_, AppState>,
+) -> Result<Vec<Contact>, String> {
+    state
+        .services
+        .discover_contacts_from_website(&company_id)
+        .await
+        .map_err(|e| e.to_string())
+}
 
 #[tauri::command]
 pub async fn import_companies_csv(

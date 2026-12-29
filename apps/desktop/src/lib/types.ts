@@ -16,6 +16,15 @@ export interface DashboardSummary {
   sending_paused: boolean;
 }
 
+export interface ActivityFeedItem {
+  id: string;
+  action: string;
+  entity_type: string | null;
+  entity_id: string | null;
+  details_json: string | null;
+  created_at: string;
+}
+
 export interface WorkerConfig {
   discovery_concurrency: number;
   crawl_concurrency: number;
@@ -46,11 +55,26 @@ export interface SystemHealth {
   wal_mode: boolean;
   app_data_dir: string;
   memory_budget_gb: number;
+  memory_used_mb: number | null;
+  memory_total_mb: number | null;
+  memory_pressure: string;
   workers_running: boolean;
   global_paused: boolean;
   sending_paused: boolean;
   local_ai_enabled: boolean;
+  playwright_available: boolean;
   uptime_seconds: number;
+}
+
+export interface DiscoveryRun {
+  id: string;
+  source_id: string | null;
+  status: string;
+  started_at: string | null;
+  completed_at: string | null;
+  records_found: number;
+  records_imported: number;
+  error_message: string | null;
 }
 
 export interface Company {
@@ -70,12 +94,250 @@ export interface Company {
   updated_at: string;
 }
 
+export interface ResearchReport {
+  id: string;
+  company_id: string;
+  status: string;
+  summary: string | null;
+  business_model: string | null;
+  created_at: string;
+  completed_at: string | null;
+}
+
+export interface ResearchEvidence {
+  id: string;
+  report_id: string;
+  finding_type: string;
+  statement: string;
+  source_url: string;
+  excerpt: string | null;
+  confidence: number | null;
+  evidence_type: string;
+  captured_at: string;
+}
+
+export interface Opportunity {
+  id: string;
+  company_id: string;
+  service_id: string;
+  title: string;
+  problem_hypothesis: string | null;
+  proposed_solution: string | null;
+  relevance_score: number;
+  evidence_score: number;
+  estimated_value: string | null;
+  status: string;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface Contact {
+  id: string;
+  company_id: string;
+  full_name: string | null;
+  job_title: string | null;
+  seniority: string | null;
+  email: string | null;
+  email_status: string | null;
+  country: string | null;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface EligibilityCheck {
+  id: string;
+  contact_id: string;
+  result: string;
+  jurisdiction: string | null;
+  legal_basis: string | null;
+  reason: string | null;
+  checked_at: string;
+}
+
+export interface Suppression {
+  id: string;
+  email_normalized: string;
+  reason: string;
+  source: string | null;
+  created_at: string;
+}
+
+export interface EmailAccount {
+  id: string;
+  email_address: string;
+  provider_type: string;
+  auth_type: string;
+  keychain_reference: string | null;
+  smtp_host: string | null;
+  smtp_port: number | null;
+  imap_host: string | null;
+  imap_port: number | null;
+  status: string;
+  daily_limit: number | null;
+  created_at: string;
+}
+
+export interface PkceChallenge {
+  verifier: string;
+  challenge: string;
+  state: string;
+  auth_url: string;
+}
+
+export interface DomainRecord {
+  id: string;
+  domain_name: string;
+  status: string;
+  created_at: string;
+}
+
+export interface DnsCheck {
+  id: string;
+  domain_id: string;
+  record_type: string;
+  record_name: string | null;
+  expected_value: string | null;
+  observed_value: string | null;
+  status: string;
+  checked_at: string;
+}
+
+export interface Campaign {
+  id: string;
+  name: string;
+  status: string;
+  service_id: string | null;
+  sender_account_id: string | null;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface EmailTemplate {
+  id: string;
+  name: string;
+  subject: string | null;
+  html_body: string | null;
+  text_body: string | null;
+  version: number;
+  created_at: string;
+}
+
+export interface OutboundMessage {
+  id: string;
+  campaign_id: string | null;
+  contact_id: string;
+  account_id: string;
+  subject: string | null;
+  html_body: string | null;
+  text_body: string | null;
+  status: string;
+  approved_version_hash: string | null;
+  approved_at: string | null;
+  sent_at: string | null;
+  created_at: string;
+}
+
+export interface ContentCheckResult {
+  score: number;
+  warnings: string[];
+  has_opt_out_hint: boolean;
+  word_count: number;
+}
+
+export interface Sequence {
+  id: string;
+  campaign_id: string;
+  name: string;
+  active: boolean;
+  created_at: string;
+}
+
+export interface SequenceStep {
+  id: string;
+  sequence_id: string;
+  step_order: number;
+  action_type: string;
+  delay_seconds: number;
+}
+
+export interface EmailThread {
+  id: string;
+  contact_id: string | null;
+  subject: string | null;
+  last_message_at: string | null;
+  status: string;
+}
+
+export interface InboundMessage {
+  id: string;
+  thread_id: string;
+  sender: string | null;
+  subject: string | null;
+  body_text: string | null;
+  received_at: string;
+  classification: string | null;
+  classification_confidence: number | null;
+  requires_review: boolean;
+}
+
+export interface Deal {
+  id: string;
+  company_id: string;
+  contact_id: string | null;
+  title: string;
+  stage: string;
+  value_usd: number | null;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface Task {
+  id: string;
+  title: string;
+  status: string;
+  priority: number;
+  created_at: string;
+}
+
+export interface Note {
+  id: string;
+  entity_type: string;
+  entity_id: string;
+  content: string;
+  created_at: string;
+}
+
+export interface Asset {
+  id: string;
+  name: string;
+  asset_type: string;
+  file_path: string | null;
+  external_url: string | null;
+  thumbnail_path: string | null;
+  mime_type: string | null;
+  size_bytes: number | null;
+  sha256: string | null;
+  created_at: string;
+}
+
 export interface ServiceOffering {
   id: string;
   name: string;
   category: string;
   description: string | null;
   active: boolean;
+}
+
+export interface AiProviderConfig {
+  id: string;
+  name: string;
+  provider_type: string;
+  base_url: string | null;
+  default_model: string | null;
+  keychain_reference: string | null;
+  is_local: boolean;
+  enabled: boolean;
+  created_at: string;
 }
 
 export interface Job {
@@ -88,3 +350,33 @@ export interface Job {
   last_error: string | null;
   created_at: string;
 }
+
+export interface CampaignMetric {
+  campaign_id: string;
+  name: string;
+  targets_count: number;
+  sent_count: number;
+  bounced_count: number;
+  reply_count: number;
+}
+
+export interface PipelineMetric {
+  stage: string;
+  deal_count: number;
+  total_value_usd: number;
+}
+
+export type NavKey =
+  | "overview"
+  | "discovery"
+  | "companies"
+  | "opportunities"
+  | "contacts"
+  | "campaigns"
+  | "inbox"
+  | "pipeline"
+  | "accounts"
+  | "domains"
+  | "assets"
+  | "analytics"
+  | "settings";

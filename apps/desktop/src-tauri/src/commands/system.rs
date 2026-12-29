@@ -1,6 +1,56 @@
 use crate::state::AppState;
-use domain::SystemHealth;
+use domain::{AiProviderConfig, SystemHealth};
 use tauri::State;
+
+#[tauri::command]
+pub async fn list_ai_providers(state: State<'_, AppState>) -> Result<Vec<AiProviderConfig>, String> {
+    state
+        .services
+        .list_ai_providers()
+        .await
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+#[allow(clippy::too_many_arguments)]
+pub async fn save_ai_provider(
+    id: Option<String>,
+    name: String,
+    provider_type: String,
+    base_url: Option<String>,
+    default_model: Option<String>,
+    api_key: Option<String>,
+    is_local: bool,
+    enabled: bool,
+    state: State<'_, AppState>,
+) -> Result<AiProviderConfig, String> {
+    state
+        .services
+        .save_ai_provider(id, name, provider_type, base_url, default_model, api_key, is_local, enabled)
+        .await
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub async fn set_local_ai_enabled(
+    enabled: bool,
+    state: State<'_, AppState>,
+) -> Result<(), String> {
+    state
+        .services
+        .set_local_ai_enabled(enabled)
+        .await
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub async fn backup_database_now(state: State<'_, AppState>) -> Result<String, String> {
+    state
+        .services
+        .backup_database_now()
+        .await
+        .map_err(|e| e.to_string())
+}
 
 #[tauri::command]
 pub async fn pause_all(state: State<'_, AppState>) -> Result<(), String> {

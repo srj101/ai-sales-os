@@ -1,6 +1,69 @@
 use crate::state::AppState;
-use domain::{Asset, Deal, Task};
+use domain::{Asset, Deal, Note, Task};
 use tauri::State;
+
+#[tauri::command]
+pub async fn complete_task(id: String, state: State<'_, AppState>) -> Result<(), String> {
+    state
+        .services
+        .complete_task(&id)
+        .await
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub async fn add_note(
+    entity_type: String,
+    entity_id: String,
+    content: String,
+    state: State<'_, AppState>,
+) -> Result<Note, String> {
+    state
+        .services
+        .add_note(entity_type, entity_id, content)
+        .await
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub async fn list_notes(
+    entity_type: String,
+    entity_id: String,
+    state: State<'_, AppState>,
+) -> Result<Vec<Note>, String> {
+    state
+        .services
+        .list_notes(&entity_type, &entity_id)
+        .await
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub async fn register_video_asset(
+    name: String,
+    external_url: String,
+    thumbnail_path: Option<String>,
+    state: State<'_, AppState>,
+) -> Result<Asset, String> {
+    state
+        .services
+        .register_video_asset(name, external_url, thumbnail_path)
+        .await
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub async fn import_asset_file(
+    source_path: String,
+    display_name: Option<String>,
+    state: State<'_, AppState>,
+) -> Result<Asset, String> {
+    state
+        .services
+        .import_asset_file(&source_path, display_name)
+        .await
+        .map_err(|e| e.to_string())
+}
 
 #[tauri::command]
 pub async fn create_deal(
