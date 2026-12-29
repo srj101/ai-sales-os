@@ -23,7 +23,17 @@ echo "==> Running workspace checks..."
 (cd "$ROOT_DIR" && ./scripts/check.sh)
 
 echo "==> Building release .app and .dmg for v${VERSION}..."
-(cd "$ROOT_DIR/apps/desktop" && pnpm tauri build --bundles app,dmg)
+SIGN_ID="${APPLE_SIGNING_IDENTITY:-}"
+if [[ -z "$SIGN_ID" ]]; then
+  SIGN_ID="$(security find-identity -v -p codesigning 2>/dev/null | sed -n 's/.*"\(Apple Development:[^"]*\)".*/\1/p' | head -n 1 || true)"
+fi
+if [[ -n "$SIGN_ID" ]]; then
+  echo "==> Signing with stable local identity: ${SIGN_ID}"
+  (cd "$ROOT_DIR/apps/desktop" && APPLE_SIGNING_IDENTITY="$SIGN_ID" pnpm tauri build --bundles app,dmg)
+else
+  echo "==> No local Apple Development certificate found; building with ad-hoc signature."
+  (cd "$ROOT_DIR/apps/desktop" && pnpm tauri build --bundles app,dmg)
+fi
 
 if [[ ! -f "$DMG" ]]; then
   echo "Expected DMG not found: $DMG"
@@ -48,6 +58,7 @@ ditto "$MOUNT/${APP_NAME}.app" "/Applications/${APP_NAME}.app"
 hdiutil detach "$MOUNT" -quiet
 rmdir "$MOUNT"
 touch "/Applications/${APP_NAME}.app"
+codesign -dv --verbose=2 "/Applications/${APP_NAME}.app" 2>&1 | grep -E "Identifier=|Authority=|Signature=" || true
 open -a "${APP_NAME}" || true
 
 echo "==> Generating SHA-256 checksum..."

@@ -623,8 +623,7 @@ export function ContactsView(props: {
           <div>
             <h3 className="text-sm font-semibold">Contacts & Outreach Readiness</h3>
             <p className="mt-0.5 text-muted">
-              No good contact is ever deleted — every discovered email and LinkedIn profile is kept here.
-              Use <strong>Ready</strong> for US CAN-SPAM / documented-basis emails, <strong>Review</strong> to document a legal basis in 1 click, or <strong>LinkedIn</strong> for direct LinkedIn outreach.
+              No good contact is ever deleted. Every <strong>verified, direct, low-bounce</strong> email goes straight into <strong>Ready</strong> (with jurisdiction shown as an informational note). Catch-all &amp; generic inboxes stay in <strong>Review</strong>, LinkedIn-only profiles stay in <strong>LinkedIn</strong>, and suppressed/invalid addresses stay <strong>Blocked</strong>.
             </p>
           </div>
           <div className="flex flex-wrap gap-1.5 font-mono text-[11px]">

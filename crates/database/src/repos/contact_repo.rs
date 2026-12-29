@@ -544,34 +544,35 @@ impl ContactRepo {
                 .unwrap_or(false);
 
             let (signal, readiness_label) = if !has_email && has_linkedin {
-                ("linkedin", "LinkedIn ready — email lookup active")
+                ("linkedin", "LinkedIn ready — email lookup active".to_string())
             } else if is_suppressed {
-                ("red", "Suppressed — do not send")
+                ("red", "Suppressed — do not send".to_string())
             } else if matches!(email_status.as_str(), "invalid" | "disposable")
                 || bounce_risk.as_deref() == Some("certain_bounce")
             {
-                ("red", "High bounce / invalid email")
+                ("red", "High bounce / invalid email".to_string())
             } else if company_status == "low_fit" {
-                ("red", "AI marked low buyer fit")
+                ("red", "AI marked low buyer fit".to_string())
             } else if email_status == "unverified" {
-                ("yellow", "Auto-verifying in background")
+                ("yellow", "Auto-verifying in background".to_string())
             } else if email_status == "risky_catch_all" || catch_all {
-                ("yellow", "Catch-all domain — verify cautiously")
+                ("yellow", "Catch-all domain — verify cautiously".to_string())
             } else if is_role_based {
-                ("yellow", "Generic role inbox (low reply rate)")
-            } else if email_status == "verified"
-                && eligibility_result.as_deref() == Some("eligible")
-            {
-                ("green", "Ready — verified & basis on file")
-            } else if email_status == "verified"
-                && eligibility_result.as_deref() == Some("review_required")
-                && jurisdiction.as_deref().map(|j| j.eq_ignore_ascii_case("us_can_spam")).unwrap_or(false)
-            {
-                ("green", "Ready — US CAN-SPAM B2B (opt-out required)")
-            } else if eligibility_result.as_deref() == Some("blocked") {
-                ("yellow", "Verified email — record basis to send")
+                ("yellow", "Generic role inbox (low reply rate)".to_string())
+            } else if email_status == "verified" {
+                let jur_note = jurisdiction.as_deref().unwrap_or("global");
+                if eligibility_result.as_deref() == Some("eligible") {
+                    ("green", "Ready — verified & basis on file".to_string())
+                } else if jur_note.eq_ignore_ascii_case("us_can_spam") {
+                    ("green", "Ready — verified direct email (US CAN-SPAM)".to_string())
+                } else {
+                    (
+                        "green",
+                        format!("Ready — verified direct email ({jur_note} note)"),
+                    )
+                }
             } else {
-                ("yellow", "Checking legal eligibility")
+                ("yellow", "Checking email reachability".to_string())
             };
 
             out.push(CuratedLead {
@@ -604,7 +605,7 @@ impl ContactRepo {
                 eligibility_reason: r.get("eligibility_reason"),
                 is_suppressed,
                 signal: signal.to_string(),
-                readiness_label: readiness_label.to_string(),
+                readiness_label,
             });
         }
         Ok(out)
