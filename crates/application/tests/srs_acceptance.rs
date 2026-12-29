@@ -556,6 +556,9 @@ async fn srs_08_continuous_discovery_sources_and_pause_control() {
     let app = AppServices::boot_in_memory(paths).await.unwrap();
 
     // Save a discovery source with Keychain API key (never stored in SQLite config)
+    let initial_sources = app.list_discovery_sources().await.unwrap();
+    assert_eq!(initial_sources.len(), 4); // 4 free zero-key global sources auto-seeded!
+
     let src = app
         .save_discovery_source(
             None,
@@ -568,13 +571,14 @@ async fn srs_08_continuous_discovery_sources_and_pause_control() {
         .await
         .unwrap();
     let listed = app.list_discovery_sources().await.unwrap();
-    assert_eq!(listed.len(), 1);
-    assert!(listed[0]
+    assert_eq!(listed.len(), 5);
+    let saved = listed.iter().find(|s| s.id == src.id).unwrap();
+    assert!(saved
         .configuration_json
         .as_deref()
         .unwrap()
         .contains("keychain_reference"));
-    assert!(!listed[0]
+    assert!(!saved
         .configuration_json
         .as_deref()
         .unwrap()
@@ -593,14 +597,20 @@ async fn srs_08_continuous_discovery_sources_and_pause_control() {
     app.supervisor.resume_discovery();
     assert!(!app.get_worker_status().await.unwrap().discovery_paused);
 
-    // Manual trigger queues durable job
+    // Manual trigger queues durable jobs for all 5 enabled sources
     let queued = app.run_discovery_now().await.unwrap();
-    assert_eq!(queued, 1);
+    assert_eq!(queued, 5);
+
+    // Region filter updates cleanly
+    let regions = app.set_discovery_regions(vec!["europe".into(), "apac".into()]).await.unwrap();
+    assert_eq!(regions.len(), 2);
+    let (next_m, _ind, _, _) = app.get_discovery_market_status();
+    assert!(next_m.region == "europe" || next_m.region == "apac");
 
     app.toggle_discovery_source(&src.id, false).await.unwrap();
-    assert!(!app.list_discovery_sources().await.unwrap()[0].enabled);
+    assert!(!app.list_discovery_sources().await.unwrap().iter().find(|s| s.id == src.id).unwrap().enabled);
     app.delete_discovery_source(&src.id).await.unwrap();
-    assert!(app.list_discovery_sources().await.unwrap().is_empty());
+    assert_eq!(app.list_discovery_sources().await.unwrap().len(), 4);
 
     // Quality gate rejects social/aggregator/spam leads and accepts strong ICP companies
     let mixed = vec![

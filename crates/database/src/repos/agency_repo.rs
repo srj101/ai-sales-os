@@ -191,6 +191,60 @@ impl AgencyRepo {
             .collect())
     }
 
+    /// Seeds the 4 free, zero-key global discovery sources on first launch so continuous
+    /// lead collection works immediately across all major regions without API keys.
+    pub async fn seed_default_discovery_sources(&self) -> DomainResult<()> {
+        let count: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM discovery_sources")
+            .fetch_one(self.db.pool())
+            .await
+            .map_err(map_sqlx_err)?;
+        if count > 0 {
+            return Ok(());
+        }
+        let now = now_iso();
+        let defaults = [
+            (
+                "src-osm-global",
+                "OpenStreetMap Global Businesses (Free · No Key)",
+                "osm_overpass",
+                serde_json::json!({ "limit": 25, "auto_research": true, "min_quality_score": 40 }).to_string(),
+            ),
+            (
+                "src-hn-global",
+                "Hacker News Startups — Show HN (Free · No Key)",
+                "hn_algolia",
+                serde_json::json!({ "limit": 25, "auto_research": true, "min_quality_score": 40 }).to_string(),
+            ),
+            (
+                "src-wikidata-global",
+                "Wikidata Global Software Companies (Free · No Key)",
+                "wikidata_companies",
+                serde_json::json!({ "limit": 25, "auto_research": true, "min_quality_score": 40 }).to_string(),
+            ),
+            (
+                "src-github-orgs",
+                "GitHub Public Tech Orgs (Free · Optional Token)",
+                "github_orgs",
+                serde_json::json!({ "limit": 10, "auto_research": true, "min_quality_score": 40 }).to_string(),
+            ),
+        ];
+        for (id, name, source_type, cfg) in defaults {
+            sqlx::query(
+                "INSERT INTO discovery_sources (id, name, source_type, configuration_json, enabled, created_at)
+                 VALUES (?, ?, ?, ?, 1, ?)",
+            )
+            .bind(id)
+            .bind(name)
+            .bind(source_type)
+            .bind(cfg)
+            .bind(&now)
+            .execute(self.db.pool())
+            .await
+            .map_err(map_sqlx_err)?;
+        }
+        Ok(())
+    }
+
     pub async fn upsert_discovery_source(&self, src: &DiscoverySource) -> DomainResult<()> {
         sqlx::query(
             "INSERT INTO discovery_sources (id, name, source_type, configuration_json, enabled, last_run_at, created_at)

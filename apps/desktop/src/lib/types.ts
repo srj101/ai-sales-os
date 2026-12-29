@@ -61,6 +61,20 @@ export interface DiscoverySource {
   created_at: string;
 }
 
+export interface DiscoveryMarketStatus {
+  next_market: {
+    region: string;
+    country: string;
+    state_or_province: string;
+    city: string;
+    lat: number;
+    lon: number;
+  };
+  next_industry: string;
+  regions: string[];
+  cursor: number;
+}
+
 export interface SystemHealth {
   database_ok: boolean;
   wal_mode: boolean;

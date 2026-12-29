@@ -8,6 +8,20 @@ use std::collections::HashMap;
 use tauri::State;
 
 #[tauri::command]
+pub async fn connect_gmail_browser(
+    client_id: String,
+    client_secret: Option<String>,
+    login_hint: Option<String>,
+    state: State<'_, AppState>,
+) -> Result<EmailAccount, String> {
+    state
+        .services
+        .connect_gmail_browser(client_id, client_secret, login_hint)
+        .await
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
 pub async fn start_gmail_oauth(
     client_id: String,
     redirect_uri: String,

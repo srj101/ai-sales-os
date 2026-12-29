@@ -10,6 +10,7 @@ import type {
   ContentCheckResult,
   DashboardSummary,
   Deal,
+  DiscoveryMarketStatus,
   DiscoveryRun,
   DiscoverySource,
   DnsCheck,
@@ -131,6 +132,22 @@ export const api = {
   getDiscoveryIntervalSecs: () => call<number>("get_discovery_interval_secs", undefined, 300),
   setDiscoveryIntervalSecs: (seconds: number) =>
     invoke<number>("set_discovery_interval_secs", { seconds }),
+  getDiscoveryMarketStatus: () =>
+    call<DiscoveryMarketStatus>("get_discovery_market_status", undefined, {
+      next_market: {
+        region: "north_america",
+        country: "US",
+        state_or_province: "California",
+        city: "San Francisco",
+        lat: 37.7749,
+        lon: -122.4194,
+      },
+      next_industry: "software",
+      regions: ["all"],
+      cursor: 0,
+    }),
+  setDiscoveryRegions: (regions: string[]) =>
+    invoke<string[]>("set_discovery_regions", { regions }),
   pauseDiscovery: () => (isTauri() ? invoke<void>("pause_discovery") : Promise.resolve()),
   resumeDiscovery: () => (isTauri() ? invoke<void>("resume_discovery") : Promise.resolve()),
   listCompanies: (limit = 50) => call<Company[]>("list_companies", { limit, offset: 0 }, []),
@@ -184,6 +201,10 @@ export const api = {
     password: string;
     dailyLimit?: number;
   }) => invoke<EmailAccount>("connect_smtp", payload),
+  openExternalUrl: (url: string) =>
+    isTauri() ? invoke<void>("open_external_url", { url }) : Promise.resolve(void window.open(url, "_blank")),
+  connectGmailBrowser: (clientId: string, clientSecret?: string, loginHint?: string) =>
+    invoke<EmailAccount>("connect_gmail_browser", { clientId, clientSecret, loginHint }),
   startGmailOauth: (clientId: string, redirectUri: string, loginHint?: string) =>
     invoke<PkceChallenge>("start_gmail_oauth", { clientId, redirectUri, loginHint }),
   finishGmailOauth: (payload: {

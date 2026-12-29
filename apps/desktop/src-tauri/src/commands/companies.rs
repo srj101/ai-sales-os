@@ -85,6 +85,31 @@ pub async fn set_discovery_interval_secs(
 }
 
 #[tauri::command]
+pub async fn get_discovery_market_status(
+    state: State<'_, AppState>,
+) -> Result<serde_json::Value, String> {
+    let (market, industry, regions, cursor) = state.services.get_discovery_market_status();
+    Ok(serde_json::json!({
+        "next_market": market,
+        "next_industry": industry,
+        "regions": regions,
+        "cursor": cursor,
+    }))
+}
+
+#[tauri::command]
+pub async fn set_discovery_regions(
+    regions: Vec<String>,
+    state: State<'_, AppState>,
+) -> Result<Vec<String>, String> {
+    state
+        .services
+        .set_discovery_regions(regions)
+        .await
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
 pub async fn list_discovery_runs(
     limit: Option<i64>,
     state: State<'_, AppState>,

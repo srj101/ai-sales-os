@@ -194,6 +194,8 @@ export function EmailAccountsView(props: {
   const [imapPort, setImapPort] = useState("993");
   const [password, setPassword] = useState("");
   const [clientId, setClientId] = useState("");
+  const [clientSecret, setClientSecret] = useState("");
+  const [oauthWaiting, setOauthWaiting] = useState(false);
   const [pkce, setPkce] = useState<PkceChallenge | null>(null);
 
   return (
@@ -234,24 +236,62 @@ export function EmailAccountsView(props: {
         </div>
 
         <div className="rounded-lg border border-hairline bg-surface p-4 text-xs">
-          <div className="mb-2 font-semibold">Connect Gmail (Official OAuth 2 PKCE)</div>
-          <p className="text-muted">Never enter a Gmail password. Generate an S256 PKCE authorization URL.</p>
-          <div className="mt-2 flex gap-2">
-            <input value={clientId} onChange={(e) => setClientId(e.target.value)} placeholder="Google OAuth Client ID" className="flex-1 rounded border border-hairline bg-canvas px-2 py-1.5" />
-            <button
-              onClick={async () => {
-                try {
-                  const res = await api.startGmailOauth(clientId, "http://127.0.0.1:43210/callback", email || undefined);
-                  setPkce(res);
-                  onNotify("Generated OAuth 2 PKCE authorization URL.");
-                } catch (err) {
-                  onNotify(String(err));
-                }
-              }}
-              className="rounded border border-hairline bg-canvas px-3 py-1.5 font-medium hover:border-accent"
-            >
-              Generate URL
-            </button>
+          <div className="mb-2 font-semibold">Connect Gmail (1-Click Browser OAuth)</div>
+          <p className="text-muted">
+            Click <strong>Connect with Google</strong> to open your browser, grant permission, and automatically save your OAuth tokens inside <strong>macOS Keychain</strong>. Never enter a Gmail password.
+          </p>
+          <div className="mt-2 space-y-2">
+            <input value={clientId} onChange={(e) => setClientId(e.target.value)} placeholder="Google OAuth Client ID (Desktop app)" className="w-full rounded border border-hairline bg-canvas px-2 py-1.5" />
+            <input type="password" value={clientSecret} onChange={(e) => setClientSecret(e.target.value)} placeholder="Optional Client Secret (if required by your Google app)" className="w-full rounded border border-hairline bg-canvas px-2 py-1.5" />
+            <div className="flex flex-wrap gap-2">
+              <button
+                disabled={oauthWaiting}
+                onClick={async () => {
+                  if (!clientId.trim()) {
+                    onNotify("Enter your Google OAuth Client ID first (create a Desktop app credential in Google Cloud Console).");
+                    return;
+                  }
+                  setOauthWaiting(true);
+                  onNotify("Opening Google sign-in in your browser — approve access to finish connecting...");
+                  try {
+                    const acct = await api.connectGmailBrowser(
+                      clientId.trim(),
+                      clientSecret.trim() || undefined,
+                      email.trim() || undefined,
+                    );
+                    setClientSecret("");
+                    onNotify(`Connected Gmail account ${acct.email_address} securely!`);
+                    await onRefresh();
+                  } catch (err) {
+                    onNotify(`Gmail OAuth failed: ${String(err)}`);
+                  } finally {
+                    setOauthWaiting(false);
+                  }
+                }}
+                className="rounded bg-accent px-3.5 py-1.5 font-medium text-white hover:bg-blue-800 disabled:opacity-60"
+              >
+                {oauthWaiting ? "Waiting for browser approval..." : "Connect with Google (Browser)"}
+              </button>
+              <button
+                onClick={() => api.openExternalUrl("https://console.cloud.google.com/apis/credentials")}
+                className="rounded border border-hairline bg-canvas px-2.5 py-1.5 hover:border-accent"
+              >
+                Get OAuth Client ID ↗
+              </button>
+              <button
+                onClick={async () => {
+                  try {
+                    const res = await api.startGmailOauth(clientId, "http://127.0.0.1:43210/callback", email || undefined);
+                    setPkce(res);
+                  } catch (err) {
+                    onNotify(String(err));
+                  }
+                }}
+                className="rounded border border-hairline bg-canvas px-2.5 py-1.5 text-muted hover:border-accent"
+              >
+                Manual URL
+              </button>
+            </div>
           </div>
           {pkce && (
             <div className="mt-2 rounded border border-hairline bg-canvas p-2 font-mono text-[10px] break-all">
@@ -589,6 +629,30 @@ export function SettingsView(props: {
             ))}
           </div>
         )}
+      </div>
+
+      <div className="rounded-lg border border-hairline bg-surface p-4">
+        <h3 className="text-sm font-semibold">Free Discovery API Keys (Optional · macOS Keychain)</h3>
+        <p className="mt-1 text-muted">
+          The app already runs <strong>4 free zero-key global sources</strong> out of the box (OpenStreetMap, Hacker News, Wikidata, GitHub). Add any free-tier API key below in Lead Discovery to multiply coverage across Google Maps & Search:
+        </p>
+        <div className="mt-3 grid grid-cols-1 gap-2 sm:grid-cols-2">
+          {[
+            { name: "Brave Search API", tier: "Free tier: 2,000 queries/mo", url: "https://brave.com/search/api/" },
+            { name: "Serper.dev (Google Search & Maps)", tier: "Free: 2,500 credits on signup", url: "https://serper.dev/" },
+            { name: "Google Custom Search JSON", tier: "Free: 100 queries/day", url: "https://developers.google.com/custom-search/v1/overview" },
+            { name: "Groq / OpenRouter (Free LLM tier)", tier: "Fast free/low-cost cloud reasoning", url: "https://console.groq.com/" },
+          ].map((item) => (
+            <button
+              key={item.name}
+              onClick={() => api.openExternalUrl(item.url)}
+              className="rounded border border-hairline bg-canvas p-2.5 text-left hover:border-accent"
+            >
+              <div className="font-medium text-ink">{item.name} ↗</div>
+              <div className="mt-0.5 text-[11px] text-muted">{item.tier}</div>
+            </button>
+          ))}
+        </div>
       </div>
 
       <div className="rounded-lg border border-hairline bg-surface p-4">

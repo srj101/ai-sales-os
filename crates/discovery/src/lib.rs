@@ -1,6 +1,10 @@
+pub mod free_sources;
+pub mod markets;
 pub mod quality;
 pub mod search;
 
+pub use free_sources::*;
+pub use markets::*;
 pub use quality::*;
 pub use search::*;
 

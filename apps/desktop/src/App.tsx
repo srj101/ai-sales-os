@@ -31,6 +31,7 @@ import type {
   Contact,
   DashboardSummary,
   Deal,
+  DiscoveryMarketStatus,
   DiscoveryRun,
   DiscoverySource,
   DomainRecord,
@@ -90,6 +91,7 @@ export default function App() {
   const [runs, setRuns] = useState<DiscoveryRun[]>([]);
   const [discoverySources, setDiscoverySources] = useState<DiscoverySource[]>([]);
   const [discoveryIntervalSecs, setDiscoveryIntervalSecs] = useState<number>(300);
+  const [marketStatus, setMarketStatus] = useState<DiscoveryMarketStatus | null>(null);
   const [liveLogs, setLiveLogs] = useState<{ ts: string; event: string; detail: string; level: "info" | "ok" | "warn" | "error" }[]>([
     {
       ts: new Date().toISOString().slice(11, 19),
@@ -127,6 +129,7 @@ export default function App() {
       dr,
       ds,
       di,
+      ms,
       c,
       opp,
       ct,
@@ -154,6 +157,7 @@ export default function App() {
       api.listDiscoveryRuns(),
       api.listDiscoverySources(),
       api.getDiscoveryIntervalSecs(),
+      api.getDiscoveryMarketStatus(),
       searchQuery.trim() ? api.searchCompanies(searchQuery) : api.listCompanies(100),
       api.listOpportunities(),
       api.listContacts(),
@@ -181,6 +185,7 @@ export default function App() {
     setRuns(dr);
     setDiscoverySources(ds);
     setDiscoveryIntervalSecs(di);
+    setMarketStatus(ms);
     setCompanies(c);
     setOpportunities(opp);
     setContacts(ct);
@@ -223,6 +228,7 @@ export default function App() {
       "job:started",
       "job:completed",
       "job:failed",
+      "discovery:progress",
       "discovery:company_found",
       "research:progress",
       "research:completed",
@@ -235,15 +241,25 @@ export default function App() {
       for (const name of eventNames) {
         const unlisten = await listen<Record<string, unknown>>(name, (ev) => {
           if (cancelled) return;
+          const p = ev.payload ?? {};
+          const stage = typeof p.stage === "string" ? p.stage : "";
           const level: "info" | "ok" | "warn" | "error" =
             name === "job:failed"
               ? "error"
-              : name === "system:paused"
+              : name === "system:paused" || stage === "quality_filtered"
                 ? "warn"
-                : name === "job:completed" || name === "discovery:company_found" || name === "research:completed"
+                : name === "job:completed" ||
+                    name === "discovery:company_found" ||
+                    name === "research:completed" ||
+                    stage === "saved" ||
+                    stage === "research_queued"
                   ? "ok"
                   : "info";
-          pushLog(name, JSON.stringify(ev.payload ?? {}), level);
+          const detail =
+            name === "discovery:progress" && typeof p.message === "string"
+              ? `[${String(p.source ?? "")}] ${p.message}`
+              : JSON.stringify(p);
+          pushLog(stage ? `${name}:${stage}` : name, detail, level);
           refresh();
         });
         if (cancelled) unlisten();
@@ -428,9 +444,11 @@ export default function App() {
               runs={runs}
               sources={discoverySources}
               intervalSecs={discoveryIntervalSecs}
+              marketStatus={marketStatus}
               workers={workers}
               jobs={jobs}
               liveLogs={liveLogs}
+              onClearLogs={() => setLiveLogs([])}
               onLog={pushLog}
               onRefresh={refresh}
               onNotify={setNotice}

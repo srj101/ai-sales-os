@@ -44,6 +44,14 @@ pub async fn set_local_ai_enabled(
 }
 
 #[tauri::command]
+pub async fn open_external_url(url: String, state: State<'_, AppState>) -> Result<(), String> {
+    state
+        .services
+        .open_external_url(&url)
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
 pub async fn backup_database_now(state: State<'_, AppState>) -> Result<String, String> {
     state
         .services

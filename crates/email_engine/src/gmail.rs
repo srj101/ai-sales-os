@@ -6,6 +6,8 @@ use domain::{DomainError, DomainResult, EmailProvider, OutboundEmailPayload, Sec
 use rand::RngCore;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::net::TcpListener;
 use url::Url;
 
 pub const GOOGLE_AUTH_ENDPOINT: &str = "https://accounts.google.com/o/oauth2/v2/auth";
@@ -157,6 +159,132 @@ pub async fn refresh_access_token(
     })
 }
 
+/// Fetches the authenticated Gmail address via the official profile endpoint.
+pub async fn fetch_gmail_profile_email(access_token: &str) -> DomainResult<String> {
+    let client = reqwest::Client::new();
+    let resp = client
+        .get("https://gmail.googleapis.com/gmail/v1/users/me/profile")
+        .bearer_auth(access_token)
+        .send()
+        .await
+        .map_err(|e| DomainError::Provider(format!("gmail profile fetch failed: {e}")))?;
+    let body: serde_json::Value = resp
+        .json()
+        .await
+        .map_err(|e| DomainError::Provider(format!("gmail profile json error: {e}")))?;
+    body["emailAddress"]
+        .as_str()
+        .map(str::to_string)
+        .ok_or_else(|| DomainError::Provider("gmail profile did not return emailAddress".into()))
+}
+
+/// Parses `code` and `state` from an HTTP GET callback request line.
+pub fn parse_oauth_callback_request(request_text: &str) -> DomainResult<(String, String)> {
+    let first_line = request_text.lines().next().unwrap_or("");
+    let path = first_line
+        .split_whitespace()
+        .nth(1)
+        .ok_or_else(|| DomainError::Validation("malformed oauth callback request".into()))?;
+    let full = Url::parse(&format!("http://127.0.0.1{path}"))
+        .map_err(|e| DomainError::Validation(format!("invalid oauth callback url: {e}")))?;
+    let mut code = None;
+    let mut state = None;
+    let mut err = None;
+    for (k, v) in full.query_pairs() {
+        match k.as_ref() {
+            "code" => code = Some(v.into_owned()),
+            "state" => state = Some(v.into_owned()),
+            "error" => err = Some(v.into_owned()),
+            _ => {}
+        }
+    }
+    if let Some(e) = err {
+        return Err(DomainError::Provider(format!("Google OAuth denied/error: {e}")));
+    }
+    match (code, state) {
+        (Some(c), Some(s)) => Ok((c, s)),
+        _ => Err(DomainError::Validation("oauth callback missing code or state".into())),
+    }
+}
+
+/// Opens the system default browser to an `http`/`https` URL cleanly on macOS.
+pub fn open_browser_url(raw_url: &str) -> DomainResult<()> {
+    let parsed = Url::parse(raw_url)
+        .map_err(|e| DomainError::Validation(format!("invalid URL: {e}")))?;
+    if !matches!(parsed.scheme(), "http" | "https") {
+        return Err(DomainError::Security("only http/https URLs may be opened in browser".into()));
+    }
+    std::process::Command::new("open")
+        .arg(parsed.as_str())
+        .spawn()
+        .map_err(|e| DomainError::Provider(format!("failed launching browser: {e}")))?;
+    Ok(())
+}
+
+/// Runs a complete 1-click Google OAuth 2.0 PKCE loopback flow:
+/// binds `127.0.0.1:0`, opens the user's browser to Google consent, captures the callback code,
+/// verifies CSRF state, exchanges for tokens, and returns `(email_address, token_set)`.
+pub async fn run_gmail_browser_oauth(
+    client_id: &str,
+    client_secret: Option<&str>,
+    login_hint: Option<&str>,
+    timeout_secs: u64,
+) -> DomainResult<(String, OAuthTokenSet)> {
+    let listener = TcpListener::bind("127.0.0.1:0")
+        .await
+        .map_err(|e| DomainError::Provider(format!("failed binding local OAuth callback port: {e}")))?;
+    let port = listener
+        .local_addr()
+        .map_err(|e| DomainError::Provider(e.to_string()))?
+        .port();
+    let redirect_uri = format!("http://127.0.0.1:{port}/callback");
+    let pkce = generate_gmail_pkce(client_id, &redirect_uri, login_hint)?;
+    open_browser_url(&pkce.auth_url)?;
+
+    let (mut stream, _) = tokio::time::timeout(
+        std::time::Duration::from_secs(timeout_secs),
+        listener.accept(),
+    )
+    .await
+    .map_err(|_| DomainError::Provider("timed out waiting for Google OAuth browser approval".into()))?
+    .map_err(|e| DomainError::Provider(format!("oauth callback accept failed: {e}")))?;
+
+    let mut buf = vec![0u8; 4096];
+    let n = stream
+        .read(&mut buf)
+        .await
+        .map_err(|e| DomainError::Provider(format!("oauth callback read failed: {e}")))?;
+    let req_text = String::from_utf8_lossy(&buf[..n]);
+    let parsed = parse_oauth_callback_request(&req_text);
+
+    let (status_line, html_msg) = match &parsed {
+        Ok((_, state)) if state == &pkce.state => (
+            "HTTP/1.1 200 OK",
+            "<h2>AI Sales OS connected</h2><p>Gmail OAuth completed safely. You can close this tab and return to the app.</p>",
+        ),
+        _ => (
+            "HTTP/1.1 400 Bad Request",
+            "<h2>Connection cancelled or invalid</h2><p>Please return to AI Sales OS and try again.</p>",
+        ),
+    };
+    let body = format!(
+        "<!doctype html><html><body style=\"font-family:-apple-system,sans-serif;padding:40px;color:#14171A;background:#F6F7F8;\">{html_msg}</body></html>"
+    );
+    let resp = format!(
+        "{status_line}\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+        body.len()
+    );
+    let _ = stream.write_all(resp.as_bytes()).await;
+
+    let (code, state) = parsed?;
+    if state != pkce.state {
+        return Err(DomainError::Security("OAuth state mismatch (CSRF protection triggered)".into()));
+    }
+    let tokens = exchange_auth_code(client_id, client_secret, &code, &pkce.verifier, &redirect_uri).await?;
+    let email = fetch_gmail_profile_email(&tokens.access_token).await?;
+    Ok((email, tokens))
+}
+
 /// Gmail REST API sender storing refresh/access tokens inside `SecretStore` (macOS Keychain).
 pub struct GmailApiProvider {
     access_token: String,
@@ -256,5 +384,16 @@ mod tests {
         assert!(pkce.auth_url.contains("code_challenge_method=S256"));
         assert!(pkce.auth_url.contains("access_type=offline"));
         assert!(pkce.auth_url.contains("login_hint=me%40agency.com"));
+    }
+
+    #[test]
+    fn parses_oauth_loopback_callback() {
+        let req = "GET /callback?code=abc123&state=xyz789 HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n";
+        let (code, state) = parse_oauth_callback_request(req).unwrap();
+        assert_eq!(code, "abc123");
+        assert_eq!(state, "xyz789");
+
+        let denied = "GET /callback?error=access_denied HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n";
+        assert!(parse_oauth_callback_request(denied).is_err());
     }
 }

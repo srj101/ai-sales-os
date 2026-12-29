@@ -9,8 +9,10 @@ use crawler::{PlaywrightSidecar, WebCrawler};
 use crm::CrmService;
 use database::{AgencyRepo, CompanyRepo, ContactRepo, CrmRepo, Database, EmailRepo, JobRepo, ResearchRepo};
 use discovery::{
-    BraveSearchProvider, DiscoveryService, GooglePlacesProvider, GoogleSearchCseProvider,
-    LeadQualityPolicy, PublicJsonFeedProvider, SerperSearchProvider,
+    discover_github_orgs, discover_hn_algolia, discover_osm_overpass, discover_wikidata_companies,
+    next_market_and_industry, score_lead_quality, BraveSearchProvider, DiscoveryService,
+    GooglePlacesProvider, GoogleSearchCseProvider, LeadQualityPolicy, MarketLocation,
+    PublicJsonFeedProvider, SerperSearchProvider,
 };
 use domain::{
     new_id, now_iso, ActivityFeedItem, AiProviderConfig, Asset, Campaign, CampaignMetric, Company,
@@ -24,8 +26,8 @@ use domain::{
 use domain_health::DomainHealthService;
 use email_engine::{
     build_video_thumbnail_html, check_email_content, exchange_auth_code, generate_gmail_pkce,
-    render_merge_fields, ContentCheckResult, EmailService, GmailApiProvider, PkceChallenge,
-    SmtpConfig, SmtpEmailProvider,
+    open_browser_url, render_merge_fields, run_gmail_browser_oauth, ContentCheckResult,
+    EmailService, GmailApiProvider, PkceChallenge, SmtpConfig, SmtpEmailProvider,
 };
 use email_verification::EmailVerificationService;
 use inbox_engine::{ImapConfig, ImapSyncClient, InboxService};
@@ -37,7 +39,7 @@ use security::{InMemorySecretStore, MacOsKeychainStore};
 use sequence_engine::SequenceService;
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::Arc;
+use std::sync::{Arc, RwLock};
 use std::time::{Duration, Instant};
 
 /// Central application orchestration facade used by Tauri commands and end-to-end tests.
@@ -71,6 +73,8 @@ pub struct AppServices {
     pub analytics: AnalyticsService,
     local_ai_enabled: Arc<AtomicBool>,
     discovery_interval_secs: Arc<AtomicU64>,
+    discovery_cursor: Arc<AtomicU64>,
+    discovery_regions: Arc<RwLock<Vec<String>>>,
     started_at: Instant,
 }
 
@@ -78,6 +82,8 @@ struct DiscoveryJobHandler {
     db: Database,
     secrets: Arc<dyn SecretStore>,
     bus: EventBus,
+    cursor: Arc<AtomicU64>,
+    regions: Arc<RwLock<Vec<String>>>,
 }
 
 #[async_trait]
@@ -105,13 +111,99 @@ impl JobHandler for DiscoveryJobHandler {
             .as_deref()
             .and_then(|s| serde_json::from_str(s).ok())
             .unwrap_or_default();
-        let query = cfg["query"].as_str().unwrap_or("software").to_string();
-        let location = cfg["location"].as_str().map(str::to_string);
+
+        // Pick next global rotating market (city/state/country + industry)
+        let cur = self.cursor.fetch_add(1, Ordering::SeqCst);
+        let enabled_regions = self
+            .regions
+            .read()
+            .map(|g| g.clone())
+            .unwrap_or_else(|_| vec!["all".into()]);
+        let (market, rotated_industry) = next_market_and_industry(cur, &enabled_regions);
+        let query = cfg["query"]
+            .as_str()
+            .filter(|s| !s.trim().is_empty())
+            .map(str::to_string)
+            .unwrap_or_else(|| rotated_industry.clone());
+        let location = cfg["location"]
+            .as_str()
+            .filter(|s| !s.trim().is_empty())
+            .map(str::to_string)
+            .unwrap_or_else(|| market.display_label());
         let limit = cfg["limit"].as_u64().unwrap_or(20).clamp(1, 50) as usize;
         let auto_research = cfg["auto_research"].as_bool().unwrap_or(true);
 
+        let emit_progress = |stage: &str, message: String| {
+            self.bus.emit(
+                events::DISCOVERY_PROGRESS,
+                serde_json::json!({
+                    "source": source.name,
+                    "source_type": source.source_type,
+                    "market": location,
+                    "query": query,
+                    "stage": stage,
+                    "message": message,
+                }),
+            );
+        };
+
+        emit_progress(
+            "fetching",
+            format!("Querying {} for \"{}\" in {}...", source.source_type, query, location),
+        );
+
         let started = now_iso();
         let discovered = match source.source_type.as_str() {
+            "osm_overpass" => discover_osm_overpass(&market, limit).await?,
+            "hn_algolia" => discover_hn_algolia(&query, limit).await?,
+            "wikidata_companies" => {
+                let country_name = match market.country.as_str() {
+                    "US" => "United States",
+                    "UK" => "United Kingdom",
+                    "DE" => "Germany",
+                    "FR" => "France",
+                    "NL" => "Netherlands",
+                    "CA" => "Canada",
+                    "AU" => "Australia",
+                    "NZ" => "New Zealand",
+                    "SG" => "Singapore",
+                    "JP" => "Japan",
+                    "KR" => "South Korea",
+                    "IN" => "India",
+                    "AE" => "United Arab Emirates",
+                    "SA" => "Saudi Arabia",
+                    "SE" => "Sweden",
+                    "NO" => "Norway",
+                    "DK" => "Denmark",
+                    "FI" => "Finland",
+                    "CH" => "Switzerland",
+                    "ES" => "Spain",
+                    "IT" => "Italy",
+                    "PL" => "Poland",
+                    "PT" => "Portugal",
+                    "BR" => "Brazil",
+                    "MX" => "Mexico",
+                    "BD" => "Bangladesh",
+                    "IE" => "Ireland",
+                    "BE" => "Belgium",
+                    "AT" => "Austria",
+                    "MY" => "Malaysia",
+                    "ID" => "Indonesia",
+                    "TH" => "Thailand",
+                    "AR" => "Argentina",
+                    "CO" => "Colombia",
+                    "CL" => "Chile",
+                    "QA" => "Qatar",
+                    other => other,
+                };
+                discover_wikidata_companies(country_name, limit).await?
+            }
+            "github_orgs" => {
+                let token = cfg["keychain_reference"]
+                    .as_str()
+                    .and_then(|r| self.secrets.get_secret(r).ok().flatten());
+                discover_github_orgs(&query, Some(&market.country), token.as_deref(), limit).await?
+            }
             "google_places" => {
                 let kc_ref = cfg["keychain_reference"].as_str().ok_or_else(|| {
                     DomainError::Security("google_places source missing keychain_reference".into())
@@ -124,8 +216,8 @@ impl JobHandler for DiscoveryJobHandler {
                     &provider,
                     DiscoveryRequest {
                         source_id: Some(source.id.clone()),
-                        query,
-                        location,
+                        query: query.clone(),
+                        location: Some(location.clone()),
                         limit,
                     },
                 )
@@ -146,8 +238,8 @@ impl JobHandler for DiscoveryJobHandler {
                     &provider,
                     DiscoveryRequest {
                         source_id: Some(source.id.clone()),
-                        query,
-                        location,
+                        query: query.clone(),
+                        location: Some(location.clone()),
                         limit,
                     },
                 )
@@ -165,8 +257,8 @@ impl JobHandler for DiscoveryJobHandler {
                     &provider,
                     DiscoveryRequest {
                         source_id: Some(source.id.clone()),
-                        query,
-                        location,
+                        query: query.clone(),
+                        location: Some(location.clone()),
                         limit,
                     },
                 )
@@ -184,8 +276,8 @@ impl JobHandler for DiscoveryJobHandler {
                     &provider,
                     DiscoveryRequest {
                         source_id: Some(source.id.clone()),
-                        query,
-                        location,
+                        query: query.clone(),
+                        location: Some(location.clone()),
                         limit,
                     },
                 )
@@ -200,8 +292,8 @@ impl JobHandler for DiscoveryJobHandler {
                     &provider,
                     DiscoveryRequest {
                         source_id: Some(source.id.clone()),
-                        query,
-                        location,
+                        query: query.clone(),
+                        location: Some(location.clone()),
                         limit,
                     },
                 )
@@ -226,8 +318,8 @@ impl JobHandler for DiscoveryJobHandler {
                             website: Some(format!("https://{dom}")),
                             description: page.meta_description.clone(),
                             industry: cfg["industry"].as_str().map(str::to_string),
-                            country: location.clone(),
-                            city: None,
+                            country: Some(market.country.clone()),
+                            city: Some(market.city.clone()),
                             employee_range: None,
                             source_url: Some(page_url.to_string()),
                             source_type: "public_directory_page".into(),
@@ -245,6 +337,11 @@ impl JobHandler for DiscoveryJobHandler {
         };
 
         let found = discovered.len();
+        emit_progress(
+            "parsed",
+            format!("Fetched {found} raw candidate(s) from {} in {}.", source.source_type, location),
+        );
+
         let policy = LeadQualityPolicy {
             min_score: cfg["min_quality_score"].as_f64().unwrap_or(40.0),
             require_website: true,
@@ -257,9 +354,50 @@ impl JobHandler for DiscoveryJobHandler {
                 .map(|a| a.iter().filter_map(|v| v.as_str().map(str::to_string)).collect())
                 .unwrap_or_default(),
         };
-        let (companies, created, _dedup, rejected) = discovery_svc
+
+        let sample_reject = discovered
+            .iter()
+            .find_map(|d| {
+                let qa = score_lead_quality(d, &policy);
+                if !qa.accepted {
+                    Some(format!("{} ({})", d.name, qa.reasons.join(", ")))
+                } else {
+                    None
+                }
+            });
+
+        let (companies, created, dedup, rejected) = discovery_svc
             .ingest_quality_batch(&discovered, Some(&source.id), &policy)
             .await?;
+
+        if rejected > 0 {
+            emit_progress(
+                "quality_filtered",
+                format!(
+                    "Quality Gate filtered {rejected} low-fit/platform lead(s){}.",
+                    sample_reject.map(|s| format!(" — e.g. {s}")).unwrap_or_default()
+                ),
+            );
+        }
+
+        let sample_saved: Vec<String> = companies
+            .iter()
+            .take(3)
+            .map(|c| format!("{} ({:.0})", c.name, c.lead_score))
+            .collect();
+
+        emit_progress(
+            "saved",
+            format!(
+                "Saved {created} new + {dedup} merged from {location}{}.",
+                if sample_saved.is_empty() {
+                    String::new()
+                } else {
+                    format!(" — {}", sample_saved.join(", "))
+                }
+            ),
+        );
+
         let _ = agency_repo.touch_discovery_source_last_run(&source.id).await;
         let run = DiscoveryRun {
             id: new_id(),
@@ -277,10 +415,11 @@ impl JobHandler for DiscoveryJobHandler {
         };
         let _ = agency_repo.save_discovery_run(&run).await;
 
-        if auto_research {
+        if auto_research && !companies.is_empty() {
             let job_repo = JobRepo::new(self.db.clone());
-            for c in companies {
-                let _ = job_repo
+            let mut queued_r = 0usize;
+            for c in &companies {
+                if let Ok((_, true)) = job_repo
                     .enqueue(
                         job_types::JOB_RESEARCH,
                         serde_json::json!({ "company_id": c.id }),
@@ -288,13 +427,29 @@ impl JobHandler for DiscoveryJobHandler {
                         3,
                         Some(&format!("research:{}", c.id)),
                     )
-                    .await;
+                    .await
+                {
+                    queued_r += 1;
+                }
+            }
+            if queued_r > 0 {
+                emit_progress(
+                    "research_queued",
+                    format!("Queued {queued_r} new company website(s) for evidence research."),
+                );
             }
         }
 
         self.bus.emit(
             events::DISCOVERY_COMPANY_FOUND,
-            serde_json::json!({ "source_id": source.id, "found": found, "created": created }),
+            serde_json::json!({
+                "source": source.name,
+                "market": location,
+                "found": found,
+                "created": created,
+                "deduplicated": dedup,
+                "rejected": rejected
+            }),
         );
         Ok(())
     }
@@ -436,6 +591,24 @@ impl AppServices {
     ) -> DomainResult<Self> {
         let agency_repo = AgencyRepo::new(db.clone());
         agency_repo.seed_default_services().await?;
+        agency_repo.seed_default_discovery_sources().await?;
+
+        let saved_cursor = agency_repo
+            .get_setting("discovery_cursor")
+            .await
+            .ok()
+            .flatten()
+            .and_then(|v| v.as_u64())
+            .unwrap_or(0);
+        let saved_regions: Vec<String> = agency_repo
+            .get_setting("discovery_regions")
+            .await
+            .ok()
+            .flatten()
+            .and_then(|v| serde_json::from_value(v).ok())
+            .unwrap_or_else(|| vec!["all".into()]);
+        let discovery_cursor = Arc::new(AtomicU64::new(saved_cursor));
+        let discovery_regions = Arc::new(RwLock::new(saved_regions));
 
         let bus = EventBus::new(512);
         let mut supervisor = JobSupervisor::new(db.clone(), bus.clone(), config.workers.clone());
@@ -468,6 +641,8 @@ impl AppServices {
                 db: db.clone(),
                 secrets: secrets.clone(),
                 bus: bus.clone(),
+                cursor: discovery_cursor.clone(),
+                regions: discovery_regions.clone(),
             }),
         );
         let supervisor = Arc::new(supervisor);
@@ -549,6 +724,8 @@ impl AppServices {
             secrets,
             local_ai_enabled: Arc::new(AtomicBool::new(local_ai_default)),
             discovery_interval_secs,
+            discovery_cursor,
+            discovery_regions,
             started_at: Instant::now(),
         })
     }
@@ -730,6 +907,32 @@ impl AppServices {
             .set_setting("discovery_interval_secs", serde_json::json!(clamped))
             .await?;
         Ok(clamped)
+    }
+
+    pub fn get_discovery_market_status(&self) -> (MarketLocation, String, Vec<String>, u64) {
+        let cur = self.discovery_cursor.load(Ordering::SeqCst);
+        let regions = self
+            .discovery_regions
+            .read()
+            .map(|g| g.clone())
+            .unwrap_or_else(|_| vec!["all".into()]);
+        let (market, industry) = next_market_and_industry(cur, &regions);
+        (market, industry, regions, cur)
+    }
+
+    pub async fn set_discovery_regions(&self, regions: Vec<String>) -> DomainResult<Vec<String>> {
+        let clean: Vec<String> = if regions.is_empty() {
+            vec!["all".into()]
+        } else {
+            regions
+        };
+        if let Ok(mut guard) = self.discovery_regions.write() {
+            *guard = clean.clone();
+        }
+        self.agency_repo
+            .set_setting("discovery_regions", serde_json::json!(clean))
+            .await?;
+        Ok(clean)
     }
 
     pub async fn list_companies(&self, limit: i64, offset: i64) -> DomainResult<Vec<Company>> {
@@ -928,6 +1131,60 @@ impl AppServices {
                 Some("email_account"),
                 Some(&acct.id),
                 Some(serde_json::json!({ "email": acct.email_address, "provider": "smtp_imap" })),
+            )
+            .await;
+        Ok(acct)
+    }
+
+    pub fn open_external_url(&self, url: &str) -> DomainResult<()> {
+        open_browser_url(url)
+    }
+
+    pub async fn connect_gmail_browser(
+        &self,
+        client_id: String,
+        client_secret: Option<String>,
+        login_hint: Option<String>,
+    ) -> DomainResult<EmailAccount> {
+        let (email_address, tokens) = run_gmail_browser_oauth(
+            &client_id,
+            client_secret.as_deref(),
+            login_hint.as_deref(),
+            180,
+        )
+        .await?;
+        let id = new_id();
+        let kc_ref = format!("gmail/{id}");
+        let secret_payload = serde_json::json!({
+            "access_token": tokens.access_token,
+            "refresh_token": tokens.refresh_token,
+            "client_id": client_id,
+        });
+        self.secrets.set_secret(&kc_ref, &secret_payload.to_string())?;
+        let acct = EmailAccount {
+            id,
+            email_address,
+            provider_type: "gmail_oauth".into(),
+            auth_type: "oauth2_pkce_browser".into(),
+            keychain_reference: Some(kc_ref),
+            smtp_host: None,
+            smtp_port: None,
+            imap_host: None,
+            imap_port: None,
+            status: "ready".into(),
+            daily_limit: Some(50),
+            last_successful_send: None,
+            last_sync_at: None,
+            created_at: now_iso(),
+        };
+        self.email.upsert_account(&acct).await?;
+        let _ = self
+            .db
+            .log_audit(
+                "gmail_oauth_connected",
+                Some("email_account"),
+                Some(&acct.id),
+                Some(serde_json::json!({ "email": acct.email_address })),
             )
             .await;
         Ok(acct)

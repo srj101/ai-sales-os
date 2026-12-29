@@ -41,6 +41,8 @@ pub fn run() {
             commands::companies::run_discovery_now,
             commands::companies::get_discovery_interval_secs,
             commands::companies::set_discovery_interval_secs,
+            commands::companies::get_discovery_market_status,
+            commands::companies::set_discovery_regions,
             commands::companies::list_companies,
             commands::companies::get_company,
             commands::companies::search_companies,
@@ -62,6 +64,7 @@ pub fn run() {
             // Email, Domains, Campaigns, Composer, Sequences, Inbox
             commands::email::list_email_accounts,
             commands::email::connect_smtp,
+            commands::email::connect_gmail_browser,
             commands::email::start_gmail_oauth,
             commands::email::finish_gmail_oauth,
             commands::email::test_email_account,
@@ -122,6 +125,7 @@ pub fn run() {
             commands::system::list_ai_providers,
             commands::system::save_ai_provider,
             commands::system::set_local_ai_enabled,
+            commands::system::open_external_url,
             commands::system::backup_database_now,
         ])
         .build(tauri::generate_context!())

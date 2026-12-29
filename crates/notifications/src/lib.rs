@@ -23,6 +23,7 @@ pub mod events {
     pub const JOB_COMPLETED: &str = "job:completed";
     pub const JOB_FAILED: &str = "job:failed";
     pub const DISCOVERY_COMPANY_FOUND: &str = "discovery:company_found";
+    pub const DISCOVERY_PROGRESS: &str = "discovery:progress";
     pub const RESEARCH_PROGRESS: &str = "research:progress";
     pub const RESEARCH_COMPLETED: &str = "research:completed";
     pub const EMAIL_APPROVED: &str = "email:approved";

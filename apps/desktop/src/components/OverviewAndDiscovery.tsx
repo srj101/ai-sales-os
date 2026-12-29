@@ -4,6 +4,7 @@ import { api } from "../lib/api";
 import type {
   ActivityFeedItem,
   DashboardSummary,
+  DiscoveryMarketStatus,
   DiscoveryRun,
   DiscoverySource,
   Job,
@@ -184,33 +185,49 @@ export interface LiveLogEntry {
   level: "info" | "ok" | "warn" | "error";
 }
 
+const REGION_OPTIONS = [
+  { key: "all", label: "All Global" },
+  { key: "north_america", label: "North America" },
+  { key: "europe", label: "Europe" },
+  { key: "apac", label: "Asia-Pacific" },
+  { key: "middle_east", label: "Middle East" },
+  { key: "latam", label: "LATAM" },
+];
+
 export function DiscoveryView(props: {
   runs: DiscoveryRun[];
   sources: DiscoverySource[];
   intervalSecs: number;
+  marketStatus: DiscoveryMarketStatus | null;
   workers: WorkerStatusSnapshot | null;
   jobs: Job[];
   liveLogs: LiveLogEntry[];
+  onClearLogs: () => void;
   onLog: (event: string, detail: string, level?: "info" | "ok" | "warn" | "error") => void;
   onRefresh: () => Promise<void>;
   onNotify: (msg: string) => void;
 }) {
-  const { runs, sources, intervalSecs, workers, jobs, liveLogs, onLog, onRefresh, onNotify } = props;
+  const { runs, sources, intervalSecs, marketStatus, workers, jobs, liveLogs, onClearLogs, onLog, onRefresh, onNotify } = props;
+  const [logFilter, setLogFilter] = useState<"all" | "ok" | "warn" | "error">("all");
   const [csvDraft, setCsvDraft] = useState(
     "name,website,description,industry,country,city,employee_range\nNorthstar Labs,https://northstar.example,B2B workflow automation,SaaS,US,Austin,25-80\n",
   );
   const [srcName, setSrcName] = useState("");
   const [srcType, setSrcType] = useState<
+    | "osm_overpass"
+    | "hn_algolia"
+    | "wikidata_companies"
+    | "github_orgs"
     | "public_json_feed"
     | "public_directory_page"
     | "google_places"
     | "google_custom_search"
     | "brave_search"
     | "serper_search"
-  >("public_json_feed");
+  >("osm_overpass");
   const [srcUrl, setSrcUrl] = useState("");
-  const [srcQuery, setSrcQuery] = useState("AI automation agency");
-  const [srcLocation, setSrcLocation] = useState("Austin, US");
+  const [srcQuery, setSrcQuery] = useState("");
+  const [srcLocation, setSrcLocation] = useState("");
   const [srcCx, setSrcCx] = useState("");
   const [srcMinScore, setSrcMinScore] = useState(40);
   const [srcApiKey, setSrcApiKey] = useState("");
@@ -245,28 +262,41 @@ export function DiscoveryView(props: {
       srcType === "google_custom_search" ||
       srcType === "brave_search" ||
       srcType === "serper_search";
+    const isZeroKeyGlobal =
+      srcType === "osm_overpass" ||
+      srcType === "hn_algolia" ||
+      srcType === "wikidata_companies" ||
+      srcType === "github_orgs";
     const cfg = isApiSearch
       ? {
-          query: srcQuery,
-          location: srcLocation,
+          query: srcQuery.trim() || undefined,
+          location: srcLocation.trim() || undefined,
           limit: 20,
           auto_research: true,
           min_quality_score: srcMinScore,
           ...(srcType === "google_custom_search" ? { search_engine_id: srcCx.trim() } : {}),
         }
-      : {
-          url: srcUrl.trim(),
-          location: srcLocation,
-          limit: 25,
-          auto_research: true,
-          min_quality_score: srcMinScore,
-        };
+      : isZeroKeyGlobal
+        ? {
+            query: srcQuery.trim() || undefined,
+            location: srcLocation.trim() || undefined,
+            limit: 25,
+            auto_research: true,
+            min_quality_score: srcMinScore,
+          }
+        : {
+            url: srcUrl.trim(),
+            location: srcLocation.trim() || undefined,
+            limit: 25,
+            auto_research: true,
+            min_quality_score: srcMinScore,
+          };
     try {
       await api.saveDiscoverySource({
         name: srcName.trim(),
         sourceType: srcType,
         configurationJson: JSON.stringify(cfg),
-        apiKey: isApiSearch ? srcApiKey : undefined,
+        apiKey: isApiSearch || srcType === "github_orgs" ? srcApiKey : undefined,
         enabled: true,
       });
       setSrcName("");
@@ -392,37 +422,97 @@ export function DiscoveryView(props: {
             <div className="h-full w-1/2 animate-pulse rounded-full bg-accent" />
           </div>
         )}
+
+        {/* Global Region Rotation Selector */}
+        <div className="mt-3 flex flex-wrap items-center justify-between gap-2 border-t border-hairline pt-3">
+          <div className="flex flex-wrap items-center gap-1.5">
+            {REGION_OPTIONS.map((reg) => {
+              const selected = (marketStatus?.regions ?? ["all"]).includes(reg.key);
+              return (
+                <button
+                  key={reg.key}
+                  onClick={async () => {
+                    const current = marketStatus?.regions ?? ["all"];
+                    let next: string[];
+                    if (reg.key === "all") {
+                      next = ["all"];
+                    } else {
+                      const withoutAll = current.filter((r) => r !== "all");
+                      next = withoutAll.includes(reg.key)
+                        ? withoutAll.filter((r) => r !== reg.key)
+                        : [...withoutAll, reg.key];
+                      if (next.length === 0) next = ["all"];
+                    }
+                    await api.setDiscoveryRegions(next);
+                    onLog("discovery:regions", `Active global regions: ${next.join(", ")}`, "info");
+                    await onRefresh();
+                  }}
+                  className={`rounded-full border px-2.5 py-0.5 text-[10px] font-medium transition ${
+                    selected
+                      ? "border-accent bg-blue-50 text-accent"
+                      : "border-hairline bg-canvas text-muted hover:text-ink"
+                  }`}
+                >
+                  {reg.label}
+                </button>
+              );
+            })}
+          </div>
+          {marketStatus && (
+            <span className="font-mono text-[10px] text-muted">
+              Next: {marketStatus.next_market.city}, {marketStatus.next_market.state_or_province},{" "}
+              {marketStatus.next_market.country} · {marketStatus.next_industry}
+            </span>
+          )}
+        </div>
       </div>
 
       {/* Live Streaming Activity Console */}
       <div className="rounded-lg border border-hairline bg-[#14171A] p-3.5 text-xs text-slate-100">
-        <div className="mb-2 flex items-center justify-between font-mono text-[10px]">
+        <div className="mb-2 flex flex-wrap items-center justify-between gap-2 font-mono text-[10px]">
           <span className="flex items-center gap-2 uppercase tracking-wider text-slate-300">
             <span className="h-2 w-2 animate-pulse rounded-full bg-emerald-400" />
             Live Discovery & Worker Event Stream
           </span>
-          <span className="text-slate-400">{liveLogs.length} events</span>
-        </div>
-        <div className="max-h-44 space-y-1 overflow-y-auto font-mono text-[11px]">
-          {liveLogs.map((entry, idx) => (
-            <div key={`${entry.ts}-${idx}`} className="flex gap-2 border-b border-white/5 pb-1">
-              <span className="shrink-0 text-slate-500">{entry.ts}</span>
-              <span
-                className={`shrink-0 ${
-                  entry.level === "error"
-                    ? "text-red-400"
-                    : entry.level === "warn"
-                      ? "text-amber-300"
-                      : entry.level === "ok"
-                        ? "text-emerald-400"
-                        : "text-sky-300"
+          <div className="flex items-center gap-1.5">
+            {(["all", "ok", "warn", "error"] as const).map((f) => (
+              <button
+                key={f}
+                onClick={() => setLogFilter(f)}
+                className={`rounded px-1.5 py-0.5 uppercase ${
+                  logFilter === f ? "bg-white/20 text-white" : "text-slate-400 hover:text-white"
                 }`}
               >
-                {entry.event}
-              </span>
-              <span className="truncate text-slate-300">{entry.detail}</span>
-            </div>
-          ))}
+                {f === "ok" ? "accepted" : f === "warn" ? "filtered" : f}
+              </button>
+            ))}
+            <button onClick={onClearLogs} className="ml-1 rounded px-1.5 py-0.5 text-slate-400 hover:text-white">
+              clear
+            </button>
+          </div>
+        </div>
+        <div className="max-h-56 space-y-1 overflow-y-auto font-mono text-[11px]">
+          {liveLogs
+            .filter((e) => logFilter === "all" || e.level === logFilter)
+            .map((entry, idx) => (
+              <div key={`${entry.ts}-${idx}`} className="flex gap-2 border-b border-white/5 pb-1">
+                <span className="shrink-0 text-slate-500">{entry.ts}</span>
+                <span
+                  className={`shrink-0 ${
+                    entry.level === "error"
+                      ? "text-red-400"
+                      : entry.level === "warn"
+                        ? "text-amber-300"
+                        : entry.level === "ok"
+                          ? "text-emerald-400"
+                          : "text-sky-300"
+                  }`}
+                >
+                  {entry.event}
+                </span>
+                <span className="break-words text-slate-300">{entry.detail}</span>
+              </div>
+            ))}
         </div>
       </div>
 
@@ -444,14 +534,42 @@ export function DiscoveryView(props: {
             onChange={(e) => setSrcType(e.target.value as typeof srcType)}
             className="rounded border border-hairline bg-canvas px-2.5 py-1.5"
           >
+            <option value="osm_overpass">OpenStreetMap Global (Free · No Key)</option>
+            <option value="hn_algolia">Hacker News Startups (Free · No Key)</option>
+            <option value="wikidata_companies">Wikidata Software Companies (Free · No Key)</option>
+            <option value="github_orgs">GitHub Public Tech Orgs (Free · Optional Token)</option>
+            <option value="brave_search">Brave Web Search API (Free Tier · Keychain)</option>
+            <option value="serper_search">Serper Google Search API (Free Credits · Keychain)</option>
+            <option value="google_places">Google Maps / Places API (Keychain)</option>
+            <option value="google_custom_search">Google Search CSE API (Free Tier · Keychain)</option>
             <option value="public_json_feed">Public JSON Directory Feed</option>
             <option value="public_directory_page">Public Directory Page</option>
-            <option value="google_places">Google Maps / Places API (Keychain)</option>
-            <option value="google_custom_search">Google Search CSE API (Keychain)</option>
-            <option value="brave_search">Brave Web Search API (Keychain)</option>
-            <option value="serper_search">Serper Google Search API (Keychain)</option>
           </select>
-          {["google_places", "google_custom_search", "brave_search", "serper_search"].includes(srcType) ? (
+          {["osm_overpass", "hn_algolia", "wikidata_companies", "github_orgs"].includes(srcType) ? (
+            <>
+              <input
+                value={srcQuery}
+                onChange={(e) => setSrcQuery(e.target.value)}
+                placeholder="Optional topic/industry (leave blank to auto-rotate)"
+                className="rounded border border-hairline bg-canvas px-2.5 py-1.5"
+              />
+              <input
+                value={srcLocation}
+                onChange={(e) => setSrcLocation(e.target.value)}
+                placeholder="Optional city/country (leave blank to rotate globally)"
+                className="rounded border border-hairline bg-canvas px-2.5 py-1.5"
+              />
+              {srcType === "github_orgs" && (
+                <input
+                  type="password"
+                  value={srcApiKey}
+                  onChange={(e) => setSrcApiKey(e.target.value)}
+                  placeholder="Optional GitHub token (higher rate limit, stored in Keychain)"
+                  className="rounded border border-hairline bg-canvas px-2.5 py-1.5 sm:col-span-2"
+                />
+              )}
+            </>
+          ) : ["google_places", "google_custom_search", "brave_search", "serper_search"].includes(srcType) ? (
             <>
               <input
                 value={srcQuery}
