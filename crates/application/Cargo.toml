@@ -9,6 +9,7 @@ ai_engine.workspace = true
 analytics.workspace = true
 asset_manager.workspace = true
 async-trait.workspace = true
+chrono.workspace = true
 campaign_engine.workspace = true
 company_intelligence.workspace = true
 compliance.workspace = true

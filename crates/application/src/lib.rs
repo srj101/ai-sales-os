@@ -5,26 +5,35 @@ use campaign_engine::CampaignService;
 use company_intelligence::CompanyIntelligenceService;
 use compliance::ComplianceService;
 use contact_intelligence::ContactIntelligenceService;
+use crawler::{PlaywrightSidecar, WebCrawler};
 use crm::CrmService;
-use database::{AgencyRepo, CompanyRepo, ContactRepo, Database, JobRepo};
+use database::{AgencyRepo, CompanyRepo, ContactRepo, CrmRepo, Database, EmailRepo, JobRepo, ResearchRepo};
 use discovery::DiscoveryService;
 use domain::{
-    new_id, now_iso, ActivityFeedItem, Campaign, CampaignMetric, Company, ConsentRecord, Contact,
-    DashboardSummary, Deal, DnsCheck, DomainRecord, DomainResult, EligibilityCheck, EmailAccount,
-    EmailThread, EmailVerificationRecord, InboundMessage, Job, Opportunity, OutboundMessage,
-    PipelineMetric, ResearchReport, SecretStore, ServiceOffering, Suppression, SystemHealth, Task,
+    new_id, now_iso, ActivityFeedItem, AiProviderConfig, Asset, Campaign, CampaignMetric, Company,
+    ConsentRecord, Contact, DashboardSummary, Deal, DiscoveryRun, DnsCheck, DomainError,
+    DomainRecord, DomainResult, EligibilityCheck, EmailAccount, EmailTemplate, EmailThread,
+    EmailVerificationRecord, InboundMessage, Job, Note, Opportunity, OutboundMessage,
+    PipelineMetric, ReplyCategory, ResearchEvidence, ResearchReport, SecretStore, SendResult,
+    Sequence, SequenceEnrollment, SequenceStep, ServiceOffering, Suppression, SystemHealth, Task,
     WorkerStatusSnapshot,
 };
 use domain_health::DomainHealthService;
-use email_engine::EmailService;
+use email_engine::{
+    build_video_thumbnail_html, check_email_content, exchange_auth_code, generate_gmail_pkce,
+    render_merge_fields, ContentCheckResult, EmailService, GmailApiProvider, PkceChallenge,
+    SmtpConfig, SmtpEmailProvider,
+};
 use email_verification::EmailVerificationService;
-use inbox_engine::InboxService;
-use infrastructure::{AppConfig, AppPaths};
+use inbox_engine::{ImapConfig, ImapSyncClient, InboxService};
+use infrastructure::{sample_macos_memory, AppConfig, AppPaths};
 use job_engine::{job_types, JobHandler, JobSupervisor};
 use notifications::{events, EventBus};
 use opportunity_engine::OpportunityService;
 use security::{InMemorySecretStore, MacOsKeychainStore};
 use sequence_engine::SequenceService;
+use std::collections::HashMap;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::Instant;
 
@@ -38,6 +47,9 @@ pub struct AppServices {
     pub secrets: Arc<dyn SecretStore>,
     pub company_repo: CompanyRepo,
     pub contact_repo: ContactRepo,
+    pub email_repo: EmailRepo,
+    pub research_repo: ResearchRepo,
+    pub crm_repo: CrmRepo,
     pub job_repo: JobRepo,
     pub agency_repo: AgencyRepo,
     pub discovery: DiscoveryService,
@@ -54,6 +66,7 @@ pub struct AppServices {
     pub crm: CrmService,
     pub assets: AssetManagerService,
     pub analytics: AnalyticsService,
+    local_ai_enabled: Arc<AtomicBool>,
     started_at: Instant,
 }
 
@@ -66,10 +79,10 @@ struct ResearchJobHandler {
 impl JobHandler for ResearchJobHandler {
     async fn execute(&self, job: &Job) -> DomainResult<()> {
         let payload: serde_json::Value = serde_json::from_str(&job.payload_json)
-            .map_err(|e| domain::DomainError::Validation(e.to_string()))?;
+            .map_err(|e| DomainError::Validation(e.to_string()))?;
         let company_id = payload["company_id"]
             .as_str()
-            .ok_or_else(|| domain::DomainError::Validation("missing company_id".into()))?;
+            .ok_or_else(|| DomainError::Validation("missing company_id".into()))?;
         let service = CompanyIntelligenceService::new(self.intel_db.clone())?;
         self.bus.emit(
             events::RESEARCH_PROGRESS,
@@ -92,21 +105,83 @@ struct VerificationJobHandler {
 impl JobHandler for VerificationJobHandler {
     async fn execute(&self, job: &Job) -> DomainResult<()> {
         let payload: serde_json::Value = serde_json::from_str(&job.payload_json)
-            .map_err(|e| domain::DomainError::Validation(e.to_string()))?;
+            .map_err(|e| DomainError::Validation(e.to_string()))?;
         let contact_id = payload["contact_id"]
             .as_str()
-            .ok_or_else(|| domain::DomainError::Validation("missing contact_id".into()))?;
+            .ok_or_else(|| DomainError::Validation("missing contact_id".into()))?;
         let email = payload["email"]
             .as_str()
-            .ok_or_else(|| domain::DomainError::Validation("missing email".into()))?;
+            .ok_or_else(|| DomainError::Validation("missing email".into()))?;
         let svc = EmailVerificationService::new(self.db.clone());
         svc.verify_contact(contact_id, email).await?;
         Ok(())
     }
 }
 
+struct DomainHealthJobHandler {
+    db: Database,
+}
+
+#[async_trait]
+impl JobHandler for DomainHealthJobHandler {
+    async fn execute(&self, job: &Job) -> DomainResult<()> {
+        let payload: serde_json::Value = serde_json::from_str(&job.payload_json)
+            .map_err(|e| DomainError::Validation(e.to_string()))?;
+        let domain_id = payload["domain_id"]
+            .as_str()
+            .ok_or_else(|| DomainError::Validation("missing domain_id".into()))?;
+        let domain_name = payload["domain_name"]
+            .as_str()
+            .ok_or_else(|| DomainError::Validation("missing domain_name".into()))?;
+        let selector = payload["selector"].as_str().unwrap_or("default");
+        let svc = DomainHealthService::new(self.db.clone());
+        svc.check_domain_dns(domain_id, domain_name, selector).await?;
+        Ok(())
+    }
+}
+
+struct EmailSendJobHandler {
+    db: Database,
+    secrets: Arc<dyn SecretStore>,
+    bus: EventBus,
+}
+
+#[async_trait]
+impl JobHandler for EmailSendJobHandler {
+    async fn execute(&self, job: &Job) -> DomainResult<()> {
+        let payload: serde_json::Value = serde_json::from_str(&job.payload_json)
+            .map_err(|e| DomainError::Validation(e.to_string()))?;
+        let message_id = payload["message_id"]
+            .as_str()
+            .ok_or_else(|| DomainError::Validation("missing message_id".into()))?;
+        let email_repo = EmailRepo::new(self.db.clone());
+        let msg = email_repo.get_outbound(message_id).await?;
+        let acct = email_repo.get_account(&msg.account_id).await?;
+        let kc_ref = acct
+            .keychain_reference
+            .ok_or_else(|| DomainError::Security("email account missing Keychain reference".into()))?;
+        let email_svc = EmailService::new(self.db.clone());
+        let result = if acct.provider_type == "gmail_oauth" {
+            let provider = GmailApiProvider::from_secret_store(&kc_ref, self.secrets.as_ref())?;
+            email_svc.send_approved_message(message_id, &provider, false).await?
+        } else {
+            let host = acct
+                .smtp_host
+                .ok_or_else(|| DomainError::Validation("account missing smtp_host".into()))?;
+            let port = acct.smtp_port.unwrap_or(587) as u16;
+            let cfg = SmtpConfig::from_account(host, port, acct.email_address, kc_ref);
+            let provider = SmtpEmailProvider::from_secret_store(cfg, self.secrets.as_ref())?;
+            email_svc.send_approved_message(message_id, &provider, false).await?
+        };
+        self.bus.emit(
+            events::EMAIL_SENT,
+            serde_json::json!({ "message_id": message_id, "provider_message_id": result.provider_message_id }),
+        );
+        Ok(())
+    }
+}
+
 impl AppServices {
-    /// Boots the production desktop backend using macOS Application Support & macOS Keychain.
     pub async fn boot_production() -> DomainResult<Self> {
         let paths = AppPaths::macos_default()?;
         paths.ensure_dirs()?;
@@ -116,7 +191,6 @@ impl AppServices {
         Self::build(db, paths, config, secrets).await
     }
 
-    /// Boots an isolated in-memory backend (used for automated tests and dry-runs).
     pub async fn boot_in_memory(paths: AppPaths) -> DomainResult<Self> {
         let config = AppConfig::default();
         let db = Database::open_in_memory().await?;
@@ -146,12 +220,28 @@ impl AppServices {
             job_types::JOB_VERIFICATION,
             Arc::new(VerificationJobHandler { db: db.clone() }),
         );
+        supervisor.register_handler(
+            job_types::JOB_DOMAIN_HEALTH,
+            Arc::new(DomainHealthJobHandler { db: db.clone() }),
+        );
+        supervisor.register_handler(
+            job_types::JOB_EMAIL_SEND,
+            Arc::new(EmailSendJobHandler {
+                db: db.clone(),
+                secrets: secrets.clone(),
+                bus: bus.clone(),
+            }),
+        );
         let supervisor = Arc::new(supervisor);
         supervisor.start().await?;
 
+        let local_ai_default = config.local_ai_enabled;
         Ok(Self {
             company_repo: CompanyRepo::new(db.clone()),
             contact_repo: ContactRepo::new(db.clone()),
+            email_repo: EmailRepo::new(db.clone()),
+            research_repo: ResearchRepo::new(db.clone()),
+            crm_repo: CrmRepo::new(db.clone()),
             job_repo: JobRepo::new(db.clone()),
             agency_repo,
             discovery: DiscoveryService::new(db.clone()),
@@ -174,6 +264,7 @@ impl AppServices {
             bus,
             supervisor,
             secrets,
+            local_ai_enabled: Arc::new(AtomicBool::new(local_ai_default)),
             started_at: Instant::now(),
         })
     }
@@ -183,7 +274,7 @@ impl AppServices {
         self.db.checkpoint_and_close().await;
     }
 
-    // --- High-level use cases invoked by Tauri commands ---
+    // --- Dashboard, Health & Backup ---
 
     pub async fn get_dashboard_summary(&self) -> DomainResult<DashboardSummary> {
         self.analytics
@@ -200,35 +291,80 @@ impl AppServices {
 
     pub async fn get_system_health(&self) -> DomainResult<SystemHealth> {
         let wal = self.db.is_wal_mode().await.unwrap_or(false);
+        let mem = sample_macos_memory();
+        let local_ai_active =
+            self.local_ai_enabled.load(Ordering::SeqCst) && !mem.should_throttle_local_ai();
         Ok(SystemHealth {
             database_ok: true,
             wal_mode: wal,
             app_data_dir: self.paths.root.display().to_string(),
             memory_budget_gb: self.config.memory_budget_gb,
+            memory_used_mb: mem.used_mb,
+            memory_total_mb: mem.total_mb,
+            memory_pressure: mem.pressure,
             workers_running: self.supervisor.is_running(),
             global_paused: self.supervisor.is_global_paused(),
             sending_paused: self.supervisor.is_sending_paused(),
-            local_ai_enabled: self.config.local_ai_enabled,
+            local_ai_enabled: local_ai_active,
+            playwright_available: PlaywrightSidecar::is_available(),
             uptime_seconds: self.started_at.elapsed().as_secs(),
         })
+    }
+
+    pub async fn backup_database_now(&self) -> DomainResult<String> {
+        let stamp = chrono::Utc::now().format("%Y%m%dT%H%M%SZ");
+        let dest = self.paths.backups_dir.join(format!("sales-os-{stamp}.sqlite"));
+        self.db.backup_to(&dest).await?;
+        let _ = self
+            .db
+            .log_audit(
+                "database_backup_created",
+                Some("database"),
+                None,
+                Some(serde_json::json!({ "path": dest.display().to_string() })),
+            )
+            .await;
+        Ok(dest.display().to_string())
     }
 
     pub async fn list_services(&self) -> DomainResult<Vec<ServiceOffering>> {
         self.agency_repo.list_services().await
     }
 
+    // --- Discovery, Companies, Research, Opportunities ---
+
     pub async fn import_companies_csv(&self, csv_content: &str) -> DomainResult<(usize, usize)> {
+        let started = now_iso();
         let res = self.discovery.import_csv(csv_content).await?;
+        let run = DiscoveryRun {
+            id: new_id(),
+            source_id: None,
+            status: "completed".into(),
+            started_at: Some(started),
+            completed_at: Some(now_iso()),
+            records_found: (res.0 + res.1) as i64,
+            records_imported: res.0 as i64,
+            error_message: None,
+        };
+        let _ = self.agency_repo.save_discovery_run(&run).await;
         let _ = self
             .db
             .log_audit(
                 "companies_csv_imported",
                 Some("discovery"),
-                None,
+                Some(&run.id),
                 Some(serde_json::json!({ "created": res.0, "deduplicated": res.1 })),
             )
             .await;
+        self.bus.emit(
+            events::DISCOVERY_COMPANY_FOUND,
+            serde_json::json!({ "created": res.0, "deduplicated": res.1 }),
+        );
         Ok(res)
+    }
+
+    pub async fn list_discovery_runs(&self, limit: i64) -> DomainResult<Vec<DiscoveryRun>> {
+        self.agency_repo.list_discovery_runs(limit).await
     }
 
     pub async fn list_companies(&self, limit: i64, offset: i64) -> DomainResult<Vec<Company>> {
@@ -265,12 +401,80 @@ impl AppServices {
         self.company_intel.latest_report(company_id).await
     }
 
+    pub async fn list_research_evidence(&self, report_id: &str) -> DomainResult<Vec<ResearchEvidence>> {
+        self.research_repo.list_evidence_for_report(report_id).await
+    }
+
     pub async fn list_opportunities(&self, limit: i64) -> DomainResult<Vec<Opportunity>> {
         self.opportunities.list(limit).await
     }
 
     pub async fn approve_opportunity(&self, id: &str) -> DomainResult<()> {
         self.opportunities.approve(id).await
+    }
+
+    // --- Contacts & Compliance ---
+
+    pub async fn add_contact(
+        &self,
+        company_id: String,
+        full_name: String,
+        job_title: Option<String>,
+        email: Option<String>,
+        country: Option<String>,
+    ) -> DomainResult<Contact> {
+        let parts: Vec<&str> = full_name.split_whitespace().collect();
+        let first_name = parts.first().map(|s| (*s).to_string());
+        let last_name = if parts.len() > 1 {
+            Some(parts[1..].join(" "))
+        } else {
+            None
+        };
+        let now = now_iso();
+        let contact = Contact {
+            id: new_id(),
+            company_id,
+            first_name,
+            last_name,
+            full_name: Some(full_name),
+            job_title,
+            seniority: None,
+            email,
+            email_status: Some("unverified".into()),
+            linkedin_url: None,
+            country,
+            created_at: now.clone(),
+            updated_at: now,
+        };
+        self.contacts.add_contact(contact).await
+    }
+
+    pub async fn discover_contacts_from_website(&self, company_id: &str) -> DomainResult<Vec<Contact>> {
+        let company = self.company_repo.get(company_id).await?;
+        let url = company
+            .website
+            .as_deref()
+            .ok_or_else(|| DomainError::Validation("company has no website URL".into()))?;
+        let crawler = WebCrawler::default_mac()?;
+        let page = crawler.fetch_page(url).await?;
+        let mut created = Vec::new();
+        for email in page.emails_found {
+            let exists = self.email_repo.find_contact_id_by_email(&email).await?;
+            if exists.is_some() {
+                continue;
+            }
+            let c = self
+                .add_contact(
+                    company.id.clone(),
+                    email.split('@').next().unwrap_or("Contact").to_string(),
+                    Some("Public Email".into()),
+                    Some(email),
+                    company.country.clone(),
+                )
+                .await?;
+            created.push(c);
+        }
+        Ok(created)
     }
 
     pub async fn list_contacts(&self, company_id: Option<&str>, limit: i64) -> DomainResult<Vec<Contact>> {
@@ -314,6 +518,8 @@ impl AppServices {
             .record_consent(contact_id, email, jurisdiction, legal_basis, evidence, None)
             .await
     }
+
+    // --- Email Accounts, Gmail OAuth & Domains ---
 
     pub async fn list_email_accounts(&self) -> DomainResult<Vec<EmailAccount>> {
         self.email.list_accounts().await
@@ -362,6 +568,103 @@ impl AppServices {
         Ok(acct)
     }
 
+    pub fn start_gmail_oauth(
+        &self,
+        client_id: &str,
+        redirect_uri: &str,
+        login_hint: Option<&str>,
+    ) -> DomainResult<PkceChallenge> {
+        generate_gmail_pkce(client_id, redirect_uri, login_hint)
+    }
+
+    pub async fn finish_gmail_oauth(
+        &self,
+        email_address: String,
+        client_id: String,
+        client_secret: Option<String>,
+        code: String,
+        verifier: String,
+        redirect_uri: String,
+    ) -> DomainResult<EmailAccount> {
+        let tokens = exchange_auth_code(
+            &client_id,
+            client_secret.as_deref(),
+            &code,
+            &verifier,
+            &redirect_uri,
+        )
+        .await?;
+        let id = new_id();
+        let kc_ref = format!("gmail/{id}");
+        let secret_payload = serde_json::json!({
+            "access_token": tokens.access_token,
+            "refresh_token": tokens.refresh_token,
+            "client_id": client_id,
+        });
+        self.secrets.set_secret(&kc_ref, &secret_payload.to_string())?;
+        let acct = EmailAccount {
+            id,
+            email_address,
+            provider_type: "gmail_oauth".into(),
+            auth_type: "oauth2_pkce".into(),
+            keychain_reference: Some(kc_ref),
+            smtp_host: None,
+            smtp_port: None,
+            imap_host: None,
+            imap_port: None,
+            status: "ready".into(),
+            daily_limit: Some(50),
+            last_successful_send: None,
+            last_sync_at: None,
+            created_at: now_iso(),
+        };
+        self.email.upsert_account(&acct).await?;
+        Ok(acct)
+    }
+
+    pub async fn test_email_account(&self, account_id: &str) -> DomainResult<bool> {
+        let acct = self.email_repo.get_account(account_id).await?;
+        let kc_ref = acct
+            .keychain_reference
+            .ok_or_else(|| DomainError::Security("account has no Keychain credential".into()))?;
+        if acct.provider_type == "gmail_oauth" {
+            let ok = self.secrets.get_secret(&kc_ref)?.is_some();
+            self.email_repo
+                .update_account_status(account_id, if ok { "ready" } else { "degraded" })
+                .await?;
+            return Ok(ok);
+        }
+        let host = acct
+            .smtp_host
+            .ok_or_else(|| DomainError::Validation("missing smtp_host".into()))?;
+        let port = acct.smtp_port.unwrap_or(587) as u16;
+        let cfg = SmtpConfig::from_account(host, port, acct.email_address, kc_ref);
+        let provider = SmtpEmailProvider::from_secret_store(cfg, self.secrets.as_ref())?;
+        match provider.test_connection().await {
+            Ok(ok) => {
+                self.email_repo
+                    .update_account_status(account_id, "ready")
+                    .await?;
+                Ok(ok)
+            }
+            Err(err) => {
+                self.email_repo
+                    .update_account_status(account_id, "degraded")
+                    .await?;
+                Err(err)
+            }
+        }
+    }
+
+    pub async fn disconnect_account(&self, account_id: &str) -> DomainResult<()> {
+        if let Ok(acct) = self.email_repo.get_account(account_id).await {
+            if let Some(ref kc_ref) = acct.keychain_reference {
+                let _ = self.secrets.delete_secret(kc_ref);
+            }
+        }
+        self.email_repo.delete_account(account_id).await
+    }
+
     pub async fn add_domain(&self, domain_name: &str) -> DomainResult<DomainRecord> {
         self.domain_health.add_domain(domain_name).await
     }
@@ -370,11 +673,22 @@ impl AppServices {
         self.domain_health.list_domains().await
     }
 
-    pub async fn check_domain_dns(&self, domain_id: &str, domain_name: &str, selector: &str) -> DomainResult<Vec<DnsCheck>> {
+    pub async fn check_domain_dns(
+        &self,
+        domain_id: &str,
+        domain_name: &str,
+        selector: &str,
+    ) -> DomainResult<Vec<DnsCheck>> {
         self.domain_health
             .check_domain_dns(domain_id, domain_name, selector)
             .await
     }
+
+    pub async fn get_domain_health(&self, domain_id: &str) -> DomainResult<Vec<DnsCheck>> {
+        self.domain_health.get_health(domain_id).await
+    }
+
+    // --- Campaigns, Templates, Drafts, Composer & Sequences ---
 
     pub async fn create_campaign(&self, name: String, service_id: Option<String>) -> DomainResult<Campaign> {
         self.campaigns
@@ -404,6 +718,59 @@ impl AppServices {
         Ok(())
     }
 
+    pub async fn create_template(
+        &self,
+        name: String,
+        subject: String,
+        text_body: String,
+        html_body: Option<String>,
+    ) -> DomainResult<EmailTemplate> {
+        let tpl = EmailTemplate {
+            id: new_id(),
+            name,
+            subject: Some(subject),
+            html_body: html_body.as_deref().map(security::sanitize_email_html),
+            text_body: Some(text_body),
+            version: 1,
+            created_at: now_iso(),
+        };
+        self.email_repo.create_template(&tpl).await
+    }
+
+    pub async fn list_templates(&self) -> DomainResult<Vec<EmailTemplate>> {
+        self.email_repo.list_templates().await
+    }
+
+    pub async fn create_email_draft(
+        &self,
+        campaign_id: Option<String>,
+        contact_id: String,
+        account_id: String,
+        subject: String,
+        text_body: String,
+        html_body: Option<String>,
+    ) -> DomainResult<OutboundMessage> {
+        self.email
+            .create_draft(campaign_id, contact_id, account_id, subject, text_body, html_body)
+            .await
+    }
+
+    pub async fn update_email_draft(
+        &self,
+        id: &str,
+        subject: String,
+        text_body: String,
+        html_body: Option<String>,
+    ) -> DomainResult<OutboundMessage> {
+        self.email
+            .update_draft(id, &subject, &text_body, html_body.as_deref())
+            .await
+    }
+
+    pub async fn list_outbound_messages(&self, limit: i64) -> DomainResult<Vec<OutboundMessage>> {
+        self.email_repo.list_outbound_messages(limit).await
+    }
+
     pub async fn approve_email_draft(&self, id: &str) -> DomainResult<OutboundMessage> {
         let msg = self.email.approve_draft(id).await?;
         self.bus.emit(
@@ -413,6 +780,167 @@ impl AppServices {
         Ok(msg)
     }
 
+    pub async fn queue_approved_message(&self, message_id: &str) -> DomainResult<String> {
+        if self.supervisor.is_global_paused() || self.supervisor.is_sending_paused() {
+            return Err(DomainError::Paused("sending is currently paused".into()));
+        }
+        let msg = self.email_repo.get_outbound(message_id).await?;
+        if msg.approved_version_hash.is_none() {
+            return Err(DomainError::ApprovalRequired("approve draft before queueing".into()));
+        }
+        let (job, _) = self
+            .supervisor
+            .enqueue(
+                job_types::JOB_EMAIL_SEND,
+                serde_json::json!({ "message_id": message_id }),
+                1,
+                1, // Never auto-retry sends blindly; handle reconciliation explicitly.
+                Some(&format!("send:{message_id}")),
+            )
+            .await?;
+        Ok(job.id)
+    }
+
+    pub async fn reconcile_send(
+        &self,
+        message_id: &str,
+        confirmed_sent: bool,
+        provider_message_id: Option<String>,
+    ) -> DomainResult<()> {
+        self.email
+            .reconcile_message(message_id, confirmed_sent, provider_message_id.as_deref())
+            .await
+    }
+
+    pub fn check_draft_content(
+        &self,
+        subject: &str,
+        text_body: &str,
+        html_body: Option<&str>,
+    ) -> ContentCheckResult {
+        check_email_content(subject, text_body, html_body)
+    }
+
+    pub fn preview_merge_fields(&self, template: &str, vars: &HashMap<String, String>) -> String {
+        render_merge_fields(template, vars)
+    }
+
+    pub fn generate_video_card_html(
+        &self,
+        title: &str,
+        video_url: &str,
+        thumbnail_url: &str,
+    ) -> String {
+        build_video_thumbnail_html(title, video_url, thumbnail_url)
+    }
+
+    pub async fn send_with_provider(
+        &self,
+        message_id: &str,
+        provider: &dyn domain::EmailProvider,
+    ) -> DomainResult<SendResult> {
+        let paused = self.supervisor.is_global_paused() || self.supervisor.is_sending_paused();
+        self.email
+            .send_approved_message(message_id, provider, paused)
+            .await
+    }
+
+    pub async fn create_sequence(&self, campaign_id: &str, name: &str) -> DomainResult<Sequence> {
+        self.sequences.create_sequence(campaign_id, name).await
+    }
+
+    pub async fn list_sequences(&self, campaign_id: Option<&str>) -> DomainResult<Vec<Sequence>> {
+        self.email_repo.list_sequences(campaign_id).await
+    }
+
+    pub async fn add_sequence_step(
+        &self,
+        sequence_id: &str,
+        step_order: i64,
+        action_type: &str,
+        delay_seconds: i64,
+        configuration_json: Option<String>,
+    ) -> DomainResult<SequenceStep> {
+        self.sequences
+            .add_step(sequence_id, step_order, action_type, delay_seconds, configuration_json)
+            .await
+    }
+
+    pub async fn list_sequence_steps(&self, sequence_id: &str) -> DomainResult<Vec<SequenceStep>> {
+        self.email_repo.list_sequence_steps(sequence_id).await
+    }
+
+    pub async fn enroll_contact(&self, sequence_id: &str, contact_id: &str) -> DomainResult<SequenceEnrollment> {
+        self.sequences.enroll_contact(sequence_id, contact_id).await
+    }
+
+    pub async fn set_sequence_active(&self, sequence_id: &str, active: bool) -> DomainResult<()> {
+        self.email_repo.set_sequence_active(sequence_id, active).await
+    }
+
+    // --- Unified Inbox ---
+
+    pub async fn sync_inbox_account(&self, account_id: &str, limit: usize) -> DomainResult<usize> {
+        let acct = self.email_repo.get_account(account_id).await?;
+        let host = acct
+            .imap_host
+            .ok_or_else(|| DomainError::Validation("account missing imap_host".into()))?;
+        let port = acct.imap_port.unwrap_or(993) as u16;
+        let kc_ref = acct
+            .keychain_reference
+            .ok_or_else(|| DomainError::Security("account missing Keychain reference".into()))?;
+        let client = ImapSyncClient::from_secret_store(
+            ImapConfig {
+                host,
+                port,
+                username: acct.email_address,
+                keychain_reference: kc_ref,
+            },
+            self.secrets.as_ref(),
+        )?;
+        let fetched = client.fetch_unseen(limit).await?;
+        let count = fetched.len();
+        for mail in fetched {
+            let contact_id = self.email_repo.find_contact_id_by_email(&mail.from).await?;
+            let thread = EmailThread {
+                id: format!("imap-{}", mail.uid),
+                contact_id,
+                provider_thread_id: Some(mail.message_id.clone()),
+                subject: Some(mail.subject.clone()),
+                last_message_at: Some(mail.received_at.clone()),
+                status: "open".into(),
+            };
+            let inbound = InboundMessage {
+                id: new_id(),
+                thread_id: thread.id.clone(),
+                provider_message_id: mail.message_id,
+                sender: Some(mail.from),
+                recipient: Some(mail.to),
+                subject: Some(mail.subject),
+                body_text: Some(mail.body_text),
+                body_html: None,
+                received_at: mail.received_at,
+                classification: None,
+                classification_confidence: None,
+                requires_review: true,
+            };
+            let (cat, _) = self.inbox.ingest_reply(&thread, inbound).await?;
+            self.bus.emit(
+                events::EMAIL_REPLY_RECEIVED,
+                serde_json::json!({ "thread_id": thread.id, "classification": cat.as_str() }),
+            );
+        }
+        Ok(count)
+    }
+
+    pub async fn ingest_reply_message(
+        &self,
+        thread: &EmailThread,
+        message: InboundMessage,
+    ) -> DomainResult<(ReplyCategory, u64)> {
+        self.inbox.ingest_reply(thread, message).await
+    }
+
     pub async fn list_threads(&self, limit: i64) -> DomainResult<Vec<EmailThread>> {
         self.inbox.list_threads(limit).await
     }
@@ -420,6 +948,8 @@ impl AppServices {
     pub async fn get_thread_messages(&self, thread_id: &str) -> DomainResult<Vec<InboundMessage>> {
         self.inbox.get_thread_messages(thread_id).await
     }
+
+    // --- CRM & Assets ---
 
     pub async fn create_deal(
         &self,
@@ -446,6 +976,100 @@ impl AppServices {
     pub async fn create_task(&self, title: String) -> DomainResult<Task> {
         self.crm.create_task(title, None, None).await
     }
+
+    pub async fn complete_task(&self, id: &str) -> DomainResult<()> {
+        self.crm_repo.complete_task(id).await
+    }
+
+    pub async fn add_note(&self, entity_type: String, entity_id: String, content: String) -> DomainResult<Note> {
+        self.crm.add_note(entity_type, entity_id, content).await
+    }
+
+    pub async fn list_notes(&self, entity_type: &str, entity_id: &str) -> DomainResult<Vec<Note>> {
+        self.crm_repo.list_notes(entity_type, entity_id).await
+    }
+
+    pub async fn register_video_asset(
+        &self,
+        name: String,
+        external_url: String,
+        thumbnail_path: Option<String>,
+    ) -> DomainResult<Asset> {
+        self.assets
+            .register_video_link(name, external_url, thumbnail_path)
+            .await
+    }
+
+    pub async fn import_asset_file(&self, source_path: &str, display_name: Option<String>) -> DomainResult<Asset> {
+        let p = std::path::Path::new(source_path);
+        let filename = p
+            .file_name()
+            .and_then(|n| n.to_str())
+            .ok_or_else(|| DomainError::Validation("invalid file path".into()))?;
+        let bytes = std::fs::read(p)
+            .map_err(|e| DomainError::Storage(format!("failed reading asset file: {e}")))?;
+        let dest = self.paths.attachments_dir.join(format!("{}-{filename}", new_id()));
+        std::fs::write(&dest, &bytes)
+            .map_err(|e| DomainError::Storage(format!("failed saving asset file: {e}")))?;
+        self.assets
+            .register_file_asset(
+                display_name.unwrap_or_else(|| filename.to_string()),
+                filename,
+                &bytes,
+                dest.display().to_string(),
+            )
+            .await
+    }
+
+    // --- AI Providers & Settings ---
+
+    pub async fn list_ai_providers(&self) -> DomainResult<Vec<AiProviderConfig>> {
+        self.agency_repo.list_ai_providers().await
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub async fn save_ai_provider(
+        &self,
+        id: Option<String>,
+        name: String,
+        provider_type: String,
+        base_url: Option<String>,
+        default_model: Option<String>,
+        api_key: Option<String>,
+        is_local: bool,
+        enabled: bool,
+    ) -> DomainResult<AiProviderConfig> {
+        let provider_id = id.unwrap_or_else(new_id);
+        let kc_ref = if let Some(key) = api_key.filter(|k| !k.trim().is_empty()) {
+            let r = format!("ai/{provider_id}");
+            self.secrets.set_secret(&r, &key)?;
+            Some(r)
+        } else {
+            None
+        };
+        let cfg = AiProviderConfig {
+            id: provider_id,
+            name,
+            provider_type,
+            base_url,
+            default_model,
+            keychain_reference: kc_ref,
+            is_local,
+            enabled,
+            created_at: now_iso(),
+        };
+        self.agency_repo.upsert_ai_provider(&cfg).await?;
+        Ok(cfg)
+    }
+
+    pub async fn set_local_ai_enabled(&self, enabled: bool) -> DomainResult<()> {
+        self.local_ai_enabled.store(enabled, Ordering::SeqCst);
+        self.agency_repo
+            .set_setting("local_ai_enabled", serde_json::json!(enabled))
+            .await
+    }
+
+    // --- Jobs & Analytics ---
 
     pub async fn list_jobs(&self, limit: i64) -> DomainResult<Vec<Job>> {
         self.job_repo.list(limit).await

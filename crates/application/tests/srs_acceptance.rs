@@ -462,3 +462,90 @@ async fn srs_06_database_backup_and_wal_mode() {
     assert!(std::fs::metadata(&backup_file).unwrap().len() > 0);
     db.checkpoint_and_close().await;
 }
+
+#[tokio::test]
+async fn srs_07_full_workflow_composer_pkce_crm_tasks_and_health() {
+    let (_tmp, paths) = temp_paths();
+    let app = AppServices::boot_in_memory(paths).await.unwrap();
+
+    // CSV import records a discovery run
+    let (created, dedup) = app
+        .import_companies_csv("name,website,industry,country\nZephyr AI,https://zephyr.example,AI,US\nZephyr AI,https://www.zephyr.example,AI,US\n")
+        .await
+        .unwrap();
+    assert_eq!(created, 1);
+    assert_eq!(dedup, 1);
+    let runs = app.list_discovery_runs(10).await.unwrap();
+    assert_eq!(runs.len(), 1);
+    assert_eq!(runs[0].records_imported, 1);
+
+    let company = app.list_companies(10, 0).await.unwrap().pop().unwrap();
+    let contact = app
+        .add_contact(
+            company.id.clone(),
+            "Maya Lin".into(),
+            Some("Founder & CEO".into()),
+            Some("maya@zephyr.example".into()),
+            Some("US".into()),
+        )
+        .await
+        .unwrap();
+    assert_eq!(contact.seniority.as_deref(), Some("c_level"));
+
+    // Template, merge fields, spam check, video thumbnail card
+    let tpl = app
+        .create_template(
+            "Intro".into(),
+            "Idea for {{company}}".into(),
+            "Hi {{first_name}}, quick note about automation. Reply stop to unsubscribe.".into(),
+            None,
+        )
+        .await
+        .unwrap();
+    assert_eq!(tpl.name, "Intro");
+    let mut vars = std::collections::HashMap::new();
+    vars.insert("first_name".into(), "Maya".into());
+    vars.insert("company".into(), "Zephyr AI".into());
+    let rendered = app.preview_merge_fields(tpl.text_body.as_deref().unwrap(), &vars);
+    assert!(rendered.contains("Hi Maya"));
+
+    let check = app.check_draft_content("Idea for Zephyr AI", &rendered, None);
+    assert!(check.has_opt_out_hint);
+    assert!(check.score >= 85);
+
+    let card = app.generate_video_card_html("Demo", "https://loom.com/share/1", "https://img.example/1.png");
+    assert!(card.contains("https://loom.com/share/1"));
+
+    // PKCE challenge generation for Gmail OAuth
+    let pkce = app
+        .start_gmail_oauth("client-123.apps.googleusercontent.com", "http://127.0.0.1:43210/cb", Some("me@agency.example"))
+        .unwrap();
+    assert!(pkce.auth_url.contains("S256"));
+
+    // CRM deal stage transition rules (won is terminal)
+    let deal = app
+        .create_deal(company.id.clone(), Some(contact.id.clone()), "Automation Retainer".into(), Some(25000.0))
+        .await
+        .unwrap();
+    let won = app.update_deal_stage(&deal.id, "won").await.unwrap();
+    assert_eq!(won.stage, "won");
+    assert!(app.update_deal_stage(&deal.id, "new_lead").await.is_err());
+
+    // Tasks & notes
+    let task = app.create_task("Send SOW".into()).await.unwrap();
+    app.complete_task(&task.id).await.unwrap();
+    assert_eq!(app.list_tasks().await.unwrap()[0].status, "completed");
+    app.add_note("company".into(), company.id.clone(), "Strong fit".into()).await.unwrap();
+    assert_eq!(app.list_notes("company", &company.id).await.unwrap().len(), 1);
+
+    // Health includes macOS memory snapshot; backup succeeds on file-backed WAL database
+    let health = app.get_system_health().await.unwrap();
+    assert!(["normal", "warning", "critical"].contains(&health.memory_pressure.as_str()));
+    let file_db = database::Database::open_path(&app.paths.database_file).await.unwrap();
+    let backup_path = app.paths.backups_dir.join("wal-backup.sqlite");
+    file_db.backup_to(&backup_path).await.unwrap();
+    assert!(backup_path.exists());
+    file_db.checkpoint_and_close().await;
+
+    app.shutdown().await;
+}
