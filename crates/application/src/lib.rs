@@ -134,6 +134,39 @@ pub async fn probe_ollama_models() -> Option<Vec<String>> {
     Some(models)
 }
 
+/// Non-blocking macOS Keychain lookup offloaded to `spawn_blocking` with a timeout,
+/// so a waiting `SecurityAgent` prompt can never freeze Tokio worker threads.
+async fn get_secret_nonblocking(
+    secrets: &Arc<dyn SecretStore>,
+    reference: &str,
+) -> Option<String> {
+    let store = secrets.clone();
+    let r = reference.to_string();
+    match tokio::time::timeout(
+        Duration::from_secs(6),
+        tokio::task::spawn_blocking(move || store.get_secret(&r)),
+    )
+    .await
+    {
+        Ok(Ok(Ok(val))) => val,
+        Ok(Ok(Err(e))) => {
+            tracing::warn!(reference = reference, error = %e, "keychain lookup error");
+            None
+        }
+        Ok(Err(e)) => {
+            tracing::warn!(reference = reference, error = %e, "keychain blocking task error");
+            None
+        }
+        Err(_) => {
+            tracing::warn!(
+                reference = reference,
+                "keychain lookup timed out (approve SecurityAgent prompt or re-save key in Settings)"
+            );
+            None
+        }
+    }
+}
+
 async fn build_enrichment_config(
     db: &Database,
     secrets: &Arc<dyn SecretStore>,
@@ -144,7 +177,10 @@ async fn build_enrichment_config(
     if let Ok(providers) = agency_repo.list_ai_providers().await {
         for p in providers.into_iter().filter(|p| p.enabled && !p.is_local) {
             let Some(ref kc_ref) = p.keychain_reference else { continue };
-            let Some(key) = secrets.get_secret(kc_ref).ok().flatten().filter(|k| !k.trim().is_empty()) else {
+            let Some(key) = get_secret_nonblocking(secrets, kc_ref)
+                .await
+                .filter(|k| !k.trim().is_empty())
+            else {
                 continue;
             };
             let base_url = p
@@ -154,7 +190,7 @@ async fn build_enrichment_config(
             let model = p
                 .default_model
                 .clone()
-                .unwrap_or_else(|| "gpt-4.1-mini".into());
+                .unwrap_or_else(|| "openai/gpt-oss-120b".into());
             cloud_llm = Some((p.name, base_url, key, model));
             break;
         }
@@ -172,7 +208,10 @@ async fn build_enrichment_config(
                 .and_then(|raw| serde_json::from_str::<serde_json::Value>(raw).ok())
                 .and_then(|v| v["keychain_reference"].as_str().map(str::to_string));
             if let Some(ref r) = kc_ref {
-                if let Some(key) = secrets.get_secret(r).ok().flatten().filter(|k| !k.trim().is_empty()) {
+                if let Some(key) = get_secret_nonblocking(secrets, r)
+                    .await
+                    .filter(|k| !k.trim().is_empty())
+                {
                     serper_api_key = Some(key);
                     break;
                 }
@@ -309,18 +348,21 @@ impl JobHandler for DiscoveryJobHandler {
                 discover_wikidata_companies(country_name, limit).await?
             }
             "github_orgs" => {
-                let token = cfg["keychain_reference"]
-                    .as_str()
-                    .and_then(|r| self.secrets.get_secret(r).ok().flatten());
+                let token = match cfg["keychain_reference"].as_str() {
+                    Some(r) => get_secret_nonblocking(&self.secrets, r).await,
+                    None => None,
+                };
                 discover_github_orgs(&query, Some(&market.country), token.as_deref(), limit).await?
             }
             "google_places" => {
                 let kc_ref = cfg["keychain_reference"].as_str().ok_or_else(|| {
                     DomainError::Security("google_places source missing keychain_reference".into())
                 })?;
-                let api_key = self.secrets.get_secret(kc_ref)?.ok_or_else(|| {
-                    DomainError::Security(format!("missing API key in Keychain for '{kc_ref}'"))
-                })?;
+                let api_key = get_secret_nonblocking(&self.secrets, kc_ref)
+                    .await
+                    .ok_or_else(|| {
+                        DomainError::Security(format!("missing or locked API key in Keychain for '{kc_ref}'"))
+                    })?;
                 let provider = GooglePlacesProvider::new(api_key);
                 <GooglePlacesProvider as domain::DiscoveryProvider>::discover(
                     &provider,
@@ -340,9 +382,11 @@ impl JobHandler for DiscoveryJobHandler {
                 let cx = cfg["search_engine_id"].as_str().ok_or_else(|| {
                     DomainError::Validation("google_custom_search missing search_engine_id".into())
                 })?;
-                let api_key = self.secrets.get_secret(kc_ref)?.ok_or_else(|| {
-                    DomainError::Security(format!("missing API key in Keychain for '{kc_ref}'"))
-                })?;
+                let api_key = get_secret_nonblocking(&self.secrets, kc_ref)
+                    .await
+                    .ok_or_else(|| {
+                        DomainError::Security(format!("missing or locked API key in Keychain for '{kc_ref}'"))
+                    })?;
                 let provider = GoogleSearchCseProvider::new(api_key, cx.to_string());
                 <GoogleSearchCseProvider as domain::DiscoveryProvider>::discover(
                     &provider,
@@ -359,9 +403,11 @@ impl JobHandler for DiscoveryJobHandler {
                 let kc_ref = cfg["keychain_reference"].as_str().ok_or_else(|| {
                     DomainError::Security("brave_search missing keychain_reference".into())
                 })?;
-                let api_key = self.secrets.get_secret(kc_ref)?.ok_or_else(|| {
-                    DomainError::Security(format!("missing API key in Keychain for '{kc_ref}'"))
-                })?;
+                let api_key = get_secret_nonblocking(&self.secrets, kc_ref)
+                    .await
+                    .ok_or_else(|| {
+                        DomainError::Security(format!("missing or locked API key in Keychain for '{kc_ref}'"))
+                    })?;
                 let provider = BraveSearchProvider::new(api_key);
                 <BraveSearchProvider as domain::DiscoveryProvider>::discover(
                     &provider,
@@ -378,9 +424,13 @@ impl JobHandler for DiscoveryJobHandler {
                 let kc_ref = cfg["keychain_reference"].as_str().ok_or_else(|| {
                     DomainError::Security("serper_search missing keychain_reference".into())
                 })?;
-                let api_key = self.secrets.get_secret(kc_ref)?.ok_or_else(|| {
-                    DomainError::Security(format!("missing API key in Keychain for '{kc_ref}'"))
-                })?;
+                let api_key = get_secret_nonblocking(&self.secrets, kc_ref)
+                    .await
+                    .ok_or_else(|| {
+                        DomainError::Security(format!(
+                            "missing or locked Keychain secret for '{kc_ref}' (approve SecurityAgent prompt or re-save key in Settings)"
+                        ))
+                    })?;
                 let provider = SerperSearchProvider::new(api_key);
                 <SerperSearchProvider as domain::DiscoveryProvider>::discover(
                     &provider,
@@ -1930,7 +1980,7 @@ impl AppServices {
             .keychain_reference
             .ok_or_else(|| DomainError::Security("account has no Keychain credential".into()))?;
         if acct.provider_type == "gmail_oauth" {
-            let ok = self.secrets.get_secret(&kc_ref)?.is_some();
+            let ok = get_secret_nonblocking(&self.secrets, &kc_ref).await.is_some();
             self.email_repo
                 .update_account_status(account_id, if ok { "ready" } else { "degraded" })
                 .await?;
@@ -2491,7 +2541,7 @@ impl AppServices {
             .find(|x| x.id == id)
             .ok_or_else(|| DomainError::NotFound { entity: "ai_provider".into(), id: id.into() })?;
         let api_key = if let Some(ref kc) = p.keychain_reference {
-            self.secrets.get_secret(kc)?
+            get_secret_nonblocking(&self.secrets, kc).await
         } else {
             None
         };

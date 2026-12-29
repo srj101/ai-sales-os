@@ -4,15 +4,18 @@ use std::sync::{Arc, RwLock};
 
 pub const DEFAULT_KEYCHAIN_SERVICE: &str = "com.srj101.ai-sales-os";
 
-/// Production macOS Keychain secret store.
+/// Production macOS Keychain secret store with an in-memory session cache so repeated
+/// background lookups never hammer macOS `SecurityAgent` or block worker threads.
 pub struct MacOsKeychainStore {
     service: String,
+    cache: Arc<RwLock<HashMap<String, Option<String>>>>,
 }
 
 impl MacOsKeychainStore {
     pub fn new(service: impl Into<String>) -> Self {
         Self {
             service: service.into(),
+            cache: Arc::new(RwLock::new(HashMap::new())),
         }
     }
 
@@ -30,20 +33,38 @@ impl SecretStore for MacOsKeychainStore {
     fn set_secret(&self, reference: &str, secret: &str) -> DomainResult<()> {
         self.entry(reference)?
             .set_password(secret)
-            .map_err(|e| DomainError::Security(format!("keychain set error: {e}")))
+            .map_err(|e| DomainError::Security(format!("keychain set error: {e}")))?;
+        if let Ok(mut guard) = self.cache.write() {
+            guard.insert(reference.to_string(), Some(secret.to_string()));
+        }
+        Ok(())
     }
 
     fn get_secret(&self, reference: &str) -> DomainResult<Option<String>> {
-        match self.entry(reference)?.get_password() {
-            Ok(val) => Ok(Some(val)),
-            Err(keyring::Error::NoEntry) => Ok(None),
-            Err(e) => Err(DomainError::Security(format!("keychain get error: {e}"))),
+        if let Ok(guard) = self.cache.read() {
+            if let Some(cached) = guard.get(reference) {
+                return Ok(cached.clone());
+            }
         }
+        let val = match self.entry(reference)?.get_password() {
+            Ok(val) => Some(val),
+            Err(keyring::Error::NoEntry) => None,
+            Err(e) => return Err(DomainError::Security(format!("keychain get error: {e}"))),
+        };
+        if let Ok(mut guard) = self.cache.write() {
+            guard.insert(reference.to_string(), val.clone());
+        }
+        Ok(val)
     }
 
     fn delete_secret(&self, reference: &str) -> DomainResult<()> {
         match self.entry(reference)?.delete_credential() {
-            Ok(()) | Err(keyring::Error::NoEntry) => Ok(()),
+            Ok(()) | Err(keyring::Error::NoEntry) => {
+                if let Ok(mut guard) = self.cache.write() {
+                    guard.remove(reference);
+                }
+                Ok(())
+            }
             Err(e) => Err(DomainError::Security(format!("keychain delete error: {e}"))),
         }
     }
