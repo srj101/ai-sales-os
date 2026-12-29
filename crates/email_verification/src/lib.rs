@@ -7,11 +7,20 @@ use validator::ValidateEmail;
 
 const DISPOSABLE_DOMAINS: &[&str] = &[
     "mailinator.com",
+    "mailinator.net",
+    "mailinator.org",
     "tempmail.com",
+    "tempmail.io",
+    "tempmail.net",
+    "tempmail.de",
     "guerrillamail.com",
+    "guerrillamail.org",
+    "guerrillamail.net",
     "10minutemail.com",
     "throwawaymail.com",
     "yopmail.com",
+    "yopmail.fr",
+    "yopmail.net",
     "trashmail.com",
     "sharklasers.com",
     "getnada.com",
@@ -20,11 +29,20 @@ const DISPOSABLE_DOMAINS: &[&str] = &[
     "dispostable.com",
     "maildrop.cc",
     "mintemail.com",
+    "emailondeck.com",
+    "moakt.com",
+    "mohmal.com",
+    "tempail.com",
+    "burnermail.io",
 ];
 
 const ROLE_PREFIXES: &[&str] = &[
-    "info", "admin", "support", "help", "sales", "contact", "hello", "billing", "hr",
-    "noreply", "no-reply", "donotreply", "webmaster", "postmaster", "abuse", "privacy", "legal",
+    "info", "admin", "support", "help", "sales", "contact", "hello", "hi", "office",
+    "billing", "accounts", "finance", "hr", "careers", "jobs", "recruiting",
+    "noreply", "no-reply", "donotreply", "webmaster", "postmaster", "abuse",
+    "privacy", "legal", "security", "compliance", "press", "media", "pr",
+    "marketing", "partners", "partnership", "team", "general", "enquiries",
+    "enquiry", "inquiries", "inquiry", "bookings", "booking", "orders", "service",
 ];
 
 pub fn suggest_typo_fix(domain: &str) -> Option<&'static str> {
@@ -48,7 +66,11 @@ pub fn check_syntax_and_disposable(email: &str) -> EmailVerificationStatus {
         return EmailVerificationStatus::Invalid;
     }
     let domain = normalized.split('@').nth(1).unwrap_or("");
-    if DISPOSABLE_DOMAINS.contains(&domain) {
+    if DISPOSABLE_DOMAINS.contains(&domain)
+        || domain.starts_with("tempmail.")
+        || domain.starts_with("mailinator.")
+        || domain.starts_with("yopmail.")
+    {
         return EmailVerificationStatus::Disposable;
     }
     if suggest_typo_fix(domain).is_some() {

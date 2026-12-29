@@ -266,14 +266,33 @@ impl ContactRepo {
             let bounce_risk = v_details
                 .as_ref()
                 .and_then(|d| d["bounce_risk"].as_str().map(str::to_string));
-            let is_role_based = v_details
-                .as_ref()
-                .and_then(|d| d["is_role_based"].as_bool())
-                .unwrap_or_else(|| {
-                    r.get::<Option<String>, _>("job_title")
-                        .map(|t| t.to_ascii_lowercase().contains("generic"))
-                        .unwrap_or(false)
-                });
+            let email_val: Option<String> = r.get("email");
+            let local_lc = email_val
+                .as_deref()
+                .and_then(|e| e.split('@').next())
+                .map(|s| s.trim().to_ascii_lowercase())
+                .unwrap_or_default();
+            let base_local = local_lc.split(['+', '-']).next().unwrap_or(&local_lc);
+            let is_known_role_prefix = matches!(
+                base_local,
+                "info" | "contact" | "hello" | "hi" | "hey" | "office" | "admin"
+                | "support" | "help" | "sales" | "enquiries" | "enquiry" | "inquiries"
+                | "inquiry" | "team" | "careers" | "jobs" | "hr" | "recruiting"
+                | "billing" | "accounts" | "finance" | "press" | "media" | "pr"
+                | "legal" | "privacy" | "security" | "compliance" | "abuse"
+                | "webmaster" | "postmaster" | "marketing" | "partners" | "partnership"
+                | "general" | "mail" | "service" | "reception" | "bookings" | "booking"
+                | "orders" | "feedback" | "newsletter" | "noreply" | "no-reply"
+                | "donotreply" | "virtualevents" | "events"
+            );
+            let is_role_based = is_known_role_prefix
+                || v_details
+                    .as_ref()
+                    .and_then(|d| d["is_role_based"].as_bool())
+                    .unwrap_or(false)
+                || r.get::<Option<String>, _>("job_title")
+                    .map(|t| t.to_ascii_lowercase().contains("generic"))
+                    .unwrap_or(false);
             let catch_all = v_details
                 .as_ref()
                 .and_then(|d| d["catch_all"].as_bool())

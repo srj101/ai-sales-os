@@ -21,7 +21,8 @@ const JUNK_EMAIL_PARTS: &[&str] = &[
     "your@email.com", "@email.com", "@domain.com", "@company.com", "@website.com",
     "youremail@", "votre@", "john.doe@", "jane.doe@",
     "name@domain", "email@email", "you@your", "test@test", "user@domain",
-    "john@doe", "jane@doe", ".int",
+    "john@doe", "jane@doe", ".int", "tempmail.", "mailinator.", "yopmail.",
+    "u003e", "u003c", "u0022", "u0026", "u002f",
 ];
 
 const GENERIC_EMAIL_PREFIXES: &[&str] = &[
