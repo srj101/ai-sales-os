@@ -231,6 +231,22 @@ impl EmailRepo {
             .map_err(map_sqlx_err)
     }
 
+    pub async fn find_contact_id_by_name(
+        &self,
+        company_id: &str,
+        full_name: &str,
+    ) -> DomainResult<Option<String>> {
+        let normalized = full_name.trim().to_ascii_lowercase();
+        sqlx::query_scalar(
+            "SELECT id FROM contacts WHERE company_id = ? AND LOWER(TRIM(full_name)) = ? LIMIT 1",
+        )
+        .bind(company_id)
+        .bind(normalized)
+        .fetch_optional(self.db.pool())
+        .await
+        .map_err(map_sqlx_err)
+    }
+
     pub async fn add_domain(&self, domain_name: &str) -> DomainResult<DomainRecord> {
         let id = new_id();
         let now = now_iso();

@@ -13,6 +13,14 @@ pub struct BuyerDossier {
     pub pitch_summary: String,
     pub buyer_reason: String,
     pub best_service_category: String,
+    #[serde(default = "default_true")]
+    pub is_qualified: bool,
+    #[serde(default)]
+    pub fit_score: Option<f64>,
+}
+
+fn default_true() -> bool {
+    true
 }
 
 /// Checks whether a local Ollama server is running and returns the first installed model name.
@@ -51,7 +59,8 @@ async fn synthesize_with_ollama(
         .ok()?;
     let prompt = format!(
         "Analyze ONLY the verified public observations below. Never invent revenue or internal facts. \
-Return ONLY valid JSON with keys: business_summary, pain_point, pitch_summary, buyer_reason, best_service_category.\n\
+Evaluate honestly whether this company is a quality potential buyer for B2B software/AI automation services. \
+Return ONLY valid JSON with keys: business_summary, pain_point, pitch_summary, buyer_reason, best_service_category, is_qualified (boolean), fit_score (number 0-100).\n\
 Company: {}\nWebsite: {}\nIndustry: {}\nLocation: {} {}\nOverview: {}\nTech observed: {:?}\nGrowth signals: {:?}",
         company.name,
         company.website.as_deref().unwrap_or(""),
@@ -161,6 +170,8 @@ pub fn synthesize_deterministic_dossier(
         pitch_summary,
         buyer_reason,
         best_service_category: best_service_category.into(),
+        is_qualified: company.website.is_some(),
+        fit_score: None,
     }
 }
 
@@ -280,8 +291,18 @@ impl CompanyIntelligenceService {
         let primary_email = emails.first().cloned();
         let primary_phone = phones.first().cloned();
 
-        // Save discovered decision-makers & public emails as contacts
+        // Save discovered decision-makers & public emails as contacts (deduplicated by email AND name)
         for (idx, (person_name, title)) in people.iter().take(5).enumerate() {
+            if self
+                .email_repo
+                .find_contact_id_by_name(&company.id, person_name)
+                .await
+                .ok()
+                .flatten()
+                .is_some()
+            {
+                continue;
+            }
             let assigned_email = if idx == 0 { primary_email.clone() } else { None };
             if let Some(ref em) = assigned_email {
                 if self.email_repo.find_contact_id_by_email(em).await.ok().flatten().is_some() {
@@ -379,6 +400,17 @@ impl CompanyIntelligenceService {
         if !tech.is_empty() {
             score += 5.0;
         }
+        // Blend Ollama qualification reasoning score if available
+        let final_score = if let Some(fit) = dossier.fit_score {
+            ((score + fit.clamp(0.0, 100.0)) / 2.0).clamp(0.0, 100.0)
+        } else {
+            score.min(100.0)
+        };
+        let next_status = if !dossier.is_qualified || final_score < 35.0 {
+            "low_fit"
+        } else {
+            "researched"
+        };
         self.company_repo
             .save_dossier(
                 &company.id,
@@ -388,8 +420,8 @@ impl CompanyIntelligenceService {
                 Some(&dossier.pain_point),
                 Some(&dossier.pitch_summary),
                 Some(&dossier.buyer_reason),
-                score.min(100.0),
-                "researched",
+                final_score,
+                next_status,
             )
             .await?;
 
