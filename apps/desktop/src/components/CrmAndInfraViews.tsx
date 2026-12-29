@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { CheckSquare, Database, Globe, KeyRound, Plus, Trash2 } from "lucide-react";
 import { api } from "../lib/api";
 import type {
@@ -7,9 +7,11 @@ import type {
   CampaignMetric,
   Company,
   Deal,
+  DiscoverySource,
   DnsCheck,
   DomainRecord,
   EmailAccount,
+  OllamaStatus,
   PipelineMetric,
   PkceChallenge,
   ServiceOffering,
@@ -536,25 +538,92 @@ export function AnalyticsView(props: {
   );
 }
 
+const AI_PRESETS = [
+  {
+    label: "Groq (gsk_...)",
+    name: "Groq Cloud",
+    baseUrl: "https://api.groq.com/openai/v1",
+    model: "llama-3.3-70b-versatile",
+    isLocal: false,
+  },
+  {
+    label: "OpenAI",
+    name: "OpenAI Cloud",
+    baseUrl: "https://api.openai.com/v1",
+    model: "gpt-4.1-mini",
+    isLocal: false,
+  },
+  {
+    label: "xAI Grok (xai-...)",
+    name: "xAI Grok",
+    baseUrl: "https://api.x.ai/v1",
+    model: "grok-3-mini",
+    isLocal: false,
+  },
+  {
+    label: "OpenRouter",
+    name: "OpenRouter",
+    baseUrl: "https://openrouter.ai/api/v1",
+    model: "meta-llama/llama-3.3-70b-instruct",
+    isLocal: false,
+  },
+  {
+    label: "Ollama Local",
+    name: "Ollama Local",
+    baseUrl: "http://127.0.0.1:11434/v1",
+    model: "qwen2.5",
+    isLocal: true,
+  },
+];
+
 export function SettingsView(props: {
   health: SystemHealth | null;
   services: ServiceOffering[];
   providers: AiProviderConfig[];
+  sources: DiscoverySource[];
   onRefresh: () => Promise<void>;
   onNotify: (msg: string) => void;
 }) {
-  const { health, services, providers, onRefresh, onNotify } = props;
-  const [name, setName] = useState("OpenAI Cloud");
-  const [baseUrl, setBaseUrl] = useState("https://api.openai.com/v1");
-  const [model, setModel] = useState("gpt-4.1-mini");
+  const { health, services, providers, sources, onRefresh, onNotify } = props;
+  const [name, setName] = useState("Groq Cloud");
+  const [baseUrl, setBaseUrl] = useState("https://api.groq.com/openai/v1");
+  const [model, setModel] = useState("llama-3.3-70b-versatile");
   const [apiKey, setApiKey] = useState("");
   const [isLocal, setIsLocal] = useState(false);
+
+  const [serperKey, setSerperKey] = useState("");
+  const [braveKey, setBraveKey] = useState("");
+  const [placesKey, setPlacesKey] = useState("");
+  const [ollama, setOllama] = useState<OllamaStatus | null>(null);
+  const [ollamaBusy, setOllamaBusy] = useState(false);
+
+  const refreshOllama = async () => {
+    try {
+      setOllama(await api.getOllamaStatus());
+    } catch {
+      // ignore in browser preview
+    }
+  };
+
+  useEffect(() => {
+    refreshOllama();
+  }, []);
+
+  const hasKeyForSource = (sourceType: string) =>
+    sources.some((s) => {
+      if (s.source_type !== sourceType || !s.configuration_json) return false;
+      try {
+        return Boolean(JSON.parse(s.configuration_json).keychain_reference);
+      } catch {
+        return false;
+      }
+    });
 
   return (
     <div className="max-w-4xl space-y-4 text-xs">
       <div className="rounded-lg border border-hairline bg-surface p-4">
         <div className="flex items-center justify-between">
-          <h2 className="text-sm font-semibold">Local Runtime & Safety Controls</h2>
+          <h2 className="text-sm font-semibold">Local Runtime, Ollama & Safety Controls</h2>
           <button
             onClick={async () => {
               const path = await api.backupDatabaseNow();
@@ -570,29 +639,213 @@ export function SettingsView(props: {
           <div><dt className="text-muted">SQLite mode</dt><dd className="mt-0.5">{health?.wal_mode ? "WAL" : "memory"}</dd></div>
           <div><dt className="text-muted">RAM pressure</dt><dd className="mt-0.5">{health?.memory_pressure}</dd></div>
           <div><dt className="text-muted">Playwright sidecar</dt><dd className="mt-0.5">{health?.playwright_available ? "available" : "not installed"}</dd></div>
-          <div><dt className="text-muted">Local AI (Ollama)</dt><dd className="mt-0.5">{health?.local_ai_enabled ? "enabled" : "off (cloud-first)"}</dd></div>
-          <div><dt className="text-muted">Secrets</dt><dd className="mt-0.5">macOS Keychain</dd></div>
+          <div>
+            <dt className="text-muted">Ollama status</dt>
+            <dd className="mt-0.5">
+              {!ollama
+                ? "checking..."
+                : !ollama.installed
+                  ? "not installed"
+                  : ollama.running
+                    ? ollama.managed_by_app
+                      ? "running (managed by app)"
+                      : "running (external)"
+                    : "stopped"}
+            </dd>
+          </div>
+          <div>
+            <dt className="text-muted">Installed models</dt>
+            <dd className="mt-0.5 truncate">
+              {ollama?.models?.length ? ollama.models.join(", ") : "none detected"}
+            </dd>
+          </div>
         </dl>
-        <div className="mt-3">
+        <div className="mt-3 flex flex-wrap gap-2">
           <button
             onClick={async () => {
               await api.setLocalAiEnabled(!health?.local_ai_enabled);
               await onRefresh();
+              await refreshOllama();
+              onNotify(
+                !health?.local_ai_enabled
+                  ? "Ollama auto-start enabled when app opens."
+                  : "Ollama auto-start disabled.",
+              );
             }}
             className="rounded border border-hairline bg-canvas px-3 py-1.5 font-medium hover:border-accent"
           >
-            {health?.local_ai_enabled ? "Disable optional local AI" : "Enable optional local AI (Ollama)"}
+            {health?.local_ai_enabled
+              ? "Auto-start Ollama on launch: ON"
+              : "Auto-start Ollama on launch: OFF"}
           </button>
+          <button
+            disabled={ollamaBusy}
+            onClick={async () => {
+              setOllamaBusy(true);
+              try {
+                if (ollama?.running && ollama.managed_by_app) {
+                  const st = await api.stopOllamaNow();
+                  setOllama(st);
+                  onNotify("Stopped managed Ollama process.");
+                } else {
+                  const st = await api.startOllamaNow();
+                  setOllama(st);
+                  onNotify(
+                    st.running
+                      ? `Ollama running (${st.models.join(", ") || "no models pulled yet"}).`
+                      : "Ollama started — waiting for server response.",
+                  );
+                }
+              } catch (err) {
+                onNotify(`Ollama error: ${String(err)}`);
+              } finally {
+                setOllamaBusy(false);
+              }
+            }}
+            className="rounded bg-accent px-3 py-1.5 font-medium text-white hover:bg-blue-800 disabled:opacity-60"
+          >
+            {ollamaBusy
+              ? "Working..."
+              : ollama?.running && ollama.managed_by_app
+                ? "Stop Ollama now"
+                : ollama?.running
+                  ? "Ollama already running"
+                  : "Start Ollama now"}
+          </button>
+          <button
+            onClick={refreshOllama}
+            className="rounded border border-hairline bg-canvas px-3 py-1.5 hover:border-accent"
+          >
+            Refresh status
+          </button>
+        </div>
+        <p className="mt-2 text-[11px] text-muted">
+          When auto-start is ON, AI Sales OS launches <span className="font-mono">ollama serve</span> only while the app is open and stops it cleanly on quit (no background daemon left behind).
+        </p>
+      </div>
+
+      {/* Discovery & People Search API Keys */}
+      <div className="rounded-lg border border-hairline bg-surface p-4">
+        <h3 className="text-sm font-semibold">Search & People-Discovery API Keys (macOS Keychain)</h3>
+        <p className="mt-1 text-muted">
+          Keys are saved strictly in <strong>macOS Keychain</strong> (never in SQLite or logs). Adding a <strong>Serper.dev</strong> key also enables automatic public CEO/Founder/CTO lookup during lead research!
+        </p>
+        <div className="mt-3 space-y-2.5">
+          {[
+            {
+              sourceType: "serper_search",
+              name: "Serper Google Search & People",
+              placeholder: "Paste Serper API key...",
+              value: serperKey,
+              setValue: setSerperKey,
+              tier: "2,500 free credits · Google Search + Founder/CEO lookup",
+              url: "https://serper.dev/",
+            },
+            {
+              sourceType: "brave_search",
+              name: "Brave Web Search API",
+              placeholder: "Paste Brave API key...",
+              value: braveKey,
+              setValue: setBraveKey,
+              tier: "2,000 free queries/mo",
+              url: "https://brave.com/search/api/",
+            },
+            {
+              sourceType: "google_places",
+              name: "Google Maps / Places API",
+              placeholder: "Paste Google Places API key...",
+              value: placesKey,
+              setValue: setPlacesKey,
+              tier: "Local businesses & maps discovery",
+              url: "https://console.cloud.google.com/apis/library/places-backend.googleapis.com",
+            },
+          ].map((item) => {
+            const saved = hasKeyForSource(item.sourceType);
+            return (
+              <div
+                key={item.sourceType}
+                className="flex flex-wrap items-center gap-2 rounded border border-hairline bg-canvas p-2.5"
+              >
+                <div className="min-w-[200px] flex-1">
+                  <div className="flex items-center gap-2 font-medium text-ink">
+                    <span>{item.name}</span>
+                    {saved && (
+                      <span className="rounded bg-teal-50 px-1.5 py-0.5 font-mono text-[10px] text-teal-800">
+                        Key saved
+                      </span>
+                    )}
+                  </div>
+                  <div className="text-[10px] text-muted">
+                    {item.tier} ·{" "}
+                    <button
+                      onClick={() => api.openExternalUrl(item.url)}
+                      className="text-accent hover:underline"
+                    >
+                      Get key ↗
+                    </button>
+                  </div>
+                </div>
+                <input
+                  type="password"
+                  value={item.value}
+                  onChange={(e) => item.setValue(e.target.value)}
+                  placeholder={saved ? "Saved — paste new key to replace" : item.placeholder}
+                  className="w-60 rounded border border-hairline bg-surface px-2.5 py-1.5 font-mono text-[11px]"
+                />
+                <button
+                  onClick={async () => {
+                    if (!item.value.trim()) {
+                      onNotify(`Paste an API key for ${item.name} first.`);
+                      return;
+                    }
+                    try {
+                      await api.saveDiscoveryApiKey(item.sourceType, item.name, item.value.trim());
+                      item.setValue("");
+                      onNotify(`Saved ${item.name} key to macOS Keychain & enabled source.`);
+                      await onRefresh();
+                    } catch (err) {
+                      onNotify(`Save failed: ${String(err)}`);
+                    }
+                  }}
+                  className="rounded bg-accent px-3 py-1.5 font-medium text-white hover:bg-blue-800"
+                >
+                  Save key
+                </button>
+              </div>
+            );
+          })}
         </div>
       </div>
 
+      {/* AI Providers */}
       <div className="rounded-lg border border-hairline bg-surface p-4">
-        <h3 className="text-sm font-semibold">AI Providers (API keys stored in Keychain)</h3>
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <h3 className="text-sm font-semibold">AI Reasoning Providers (Keychain)</h3>
+          <span className="text-[11px] text-muted">
+            Tip: keys starting with <span className="font-mono">gsk_</span> are <strong>Groq</strong> (not xAI Grok).
+          </span>
+        </div>
+        <div className="mt-2.5 flex flex-wrap gap-1.5">
+          {AI_PRESETS.map((preset) => (
+            <button
+              key={preset.label}
+              onClick={() => {
+                setName(preset.name);
+                setBaseUrl(preset.baseUrl);
+                setModel(preset.model);
+                setIsLocal(preset.isLocal);
+              }}
+              className="rounded-full border border-hairline bg-canvas px-2.5 py-1 text-[11px] font-medium hover:border-accent hover:text-accent"
+            >
+              {preset.label}
+            </button>
+          ))}
+        </div>
         <div className="mt-3 grid grid-cols-2 gap-2">
           <input value={name} onChange={(e) => setName(e.target.value)} placeholder="Provider name" className="rounded border border-hairline bg-canvas px-2 py-1.5" />
           <input value={baseUrl} onChange={(e) => setBaseUrl(e.target.value)} placeholder="Base URL" className="rounded border border-hairline bg-canvas px-2 py-1.5 font-mono" />
           <input value={model} onChange={(e) => setModel(e.target.value)} placeholder="Default model" className="rounded border border-hairline bg-canvas px-2 py-1.5 font-mono" />
-          <input type="password" value={apiKey} onChange={(e) => setApiKey(e.target.value)} placeholder="API key (stored in Keychain)" className="rounded border border-hairline bg-canvas px-2 py-1.5" />
+          <input type="password" value={apiKey} onChange={(e) => setApiKey(e.target.value)} placeholder="API key (stored in Keychain)" className="rounded border border-hairline bg-canvas px-2 py-1.5 font-mono" />
         </div>
         <div className="mt-2 flex items-center justify-between">
           <label className="flex items-center gap-1.5 text-muted">
@@ -601,20 +854,24 @@ export function SettingsView(props: {
           </label>
           <button
             onClick={async () => {
-              await api.saveAiProvider({
-                name,
-                providerType: isLocal ? "ollama" : "openai_compatible",
-                baseUrl,
-                defaultModel: model,
-                apiKey: apiKey || undefined,
-                isLocal,
-                enabled: true,
-              });
-              setApiKey("");
-              onNotify(`Saved AI provider "${name}".`);
-              await onRefresh();
+              try {
+                await api.saveAiProvider({
+                  name,
+                  providerType: isLocal ? "ollama" : "openai_compatible",
+                  baseUrl,
+                  defaultModel: model,
+                  apiKey: apiKey || undefined,
+                  isLocal,
+                  enabled: true,
+                });
+                setApiKey("");
+                onNotify(`Saved AI provider "${name}" (key stored in macOS Keychain).`);
+                await onRefresh();
+              } catch (err) {
+                onNotify(`Save failed: ${String(err)}`);
+              }
             }}
-            className="rounded bg-accent px-3 py-1.5 font-medium text-white"
+            className="rounded bg-accent px-3 py-1.5 font-medium text-white hover:bg-blue-800"
           >
             Save provider
           </button>
@@ -624,35 +881,13 @@ export function SettingsView(props: {
             {providers.map((p) => (
               <div key={p.id} className="flex justify-between rounded border border-hairline bg-canvas px-2.5 py-1.5">
                 <span>{p.name} · {p.default_model}</span>
-                <span className="text-muted">{p.is_local ? "local" : "cloud"}</span>
+                <span className={p.keychain_reference ? "text-teal-800" : "text-muted"}>
+                  {p.is_local ? "local" : p.keychain_reference ? "cloud · key saved" : "cloud · no key"}
+                </span>
               </div>
             ))}
           </div>
         )}
-      </div>
-
-      <div className="rounded-lg border border-hairline bg-surface p-4">
-        <h3 className="text-sm font-semibold">Free Discovery API Keys (Optional · macOS Keychain)</h3>
-        <p className="mt-1 text-muted">
-          The app already runs <strong>4 free zero-key global sources</strong> out of the box (OpenStreetMap, Hacker News, Wikidata, GitHub). Add any free-tier API key below in Lead Discovery to multiply coverage across Google Maps & Search:
-        </p>
-        <div className="mt-3 grid grid-cols-1 gap-2 sm:grid-cols-2">
-          {[
-            { name: "Brave Search API", tier: "Free tier: 2,000 queries/mo", url: "https://brave.com/search/api/" },
-            { name: "Serper.dev (Google Search & Maps)", tier: "Free: 2,500 credits on signup", url: "https://serper.dev/" },
-            { name: "Google Custom Search JSON", tier: "Free: 100 queries/day", url: "https://developers.google.com/custom-search/v1/overview" },
-            { name: "Groq / OpenRouter (Free LLM tier)", tier: "Fast free/low-cost cloud reasoning", url: "https://console.groq.com/" },
-          ].map((item) => (
-            <button
-              key={item.name}
-              onClick={() => api.openExternalUrl(item.url)}
-              className="rounded border border-hairline bg-canvas p-2.5 text-left hover:border-accent"
-            >
-              <div className="font-medium text-ink">{item.name} ↗</div>
-              <div className="mt-0.5 text-[11px] text-muted">{item.tier}</div>
-            </button>
-          ))}
-        </div>
       </div>
 
       <div className="rounded-lg border border-hairline bg-surface p-4">

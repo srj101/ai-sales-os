@@ -23,6 +23,8 @@ pub struct CrawledPage {
     pub tech_signals: Vec<String>,
     pub growth_signals: Vec<String>,
     pub decision_makers: Vec<(String, String)>,
+    #[serde(default)]
+    pub linkedin_profiles: Vec<String>,
     pub subpage_urls: Vec<String>,
     pub links: Vec<String>,
 }
@@ -196,7 +198,20 @@ pub fn extract_html(url: &str, html: &str) -> CrawledPage {
     let emails_found = extract_clean_emails(&text_content, &emails_found);
     let phones_found = extract_clean_phones(html, &text_content);
     let (tech_signals, growth_signals) = detect_tech_and_growth(html, &text_content);
-    let decision_makers = extract_json_ld_people(html);
+    let mut decision_makers = extract_json_ld_people(html);
+    for person in extract_dom_people(&doc)
+        .into_iter()
+        .chain(extract_prose_people(&text_content))
+    {
+        if !decision_makers
+            .iter()
+            .any(|(existing, _)| existing.eq_ignore_ascii_case(&person.0))
+        {
+            decision_makers.push(person);
+        }
+    }
+    decision_makers.truncate(12);
+    let linkedin_profiles = extract_public_linkedin_profiles(&links);
     let subpage_urls = pick_relevant_subpages(url, &links);
 
     CrawledPage {
@@ -209,6 +224,7 @@ pub fn extract_html(url: &str, html: &str) -> CrawledPage {
         tech_signals,
         growth_signals,
         decision_makers,
+        linkedin_profiles,
         subpage_urls,
         links,
     }

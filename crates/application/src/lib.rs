@@ -2,11 +2,12 @@ use analytics::AnalyticsService;
 use asset_manager::AssetManagerService;
 use async_trait::async_trait;
 use campaign_engine::CampaignService;
-use company_intelligence::CompanyIntelligenceService;
+use company_intelligence::{CompanyIntelligenceService, ExternalEnrichmentConfig};
 use compliance::ComplianceService;
 use contact_intelligence::ContactIntelligenceService;
 use crawler::{PlaywrightSidecar, WebCrawler};
 use crm::CrmService;
+pub use database::CuratedLead;
 use database::{AgencyRepo, CompanyRepo, ContactRepo, CrmRepo, Database, EmailRepo, JobRepo, ResearchRepo};
 use discovery::{
     discover_github_orgs, discover_hn_algolia, discover_osm_overpass, discover_wikidata_companies,
@@ -75,7 +76,115 @@ pub struct AppServices {
     discovery_interval_secs: Arc<AtomicU64>,
     discovery_cursor: Arc<AtomicU64>,
     discovery_regions: Arc<RwLock<Vec<String>>>,
+    ollama_child: Arc<tokio::sync::Mutex<Option<std::process::Child>>>,
     started_at: Instant,
+}
+
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+pub struct OllamaStatus {
+    pub installed: bool,
+    pub binary_path: Option<String>,
+    pub running: bool,
+    pub managed_by_app: bool,
+    pub models: Vec<String>,
+    pub auto_start_enabled: bool,
+}
+
+pub fn find_ollama_binary() -> Option<std::path::PathBuf> {
+    for candidate in ["/opt/homebrew/bin/ollama", "/usr/local/bin/ollama"] {
+        let p = std::path::PathBuf::from(candidate);
+        if p.exists() {
+            return Some(p);
+        }
+    }
+    if let Ok(path_env) = std::env::var("PATH") {
+        for dir in std::env::split_paths(&path_env) {
+            let p = dir.join("ollama");
+            if p.exists() {
+                return Some(p);
+            }
+        }
+    }
+    None
+}
+
+pub async fn probe_ollama_models() -> Option<Vec<String>> {
+    let client = reqwest::Client::builder()
+        .timeout(Duration::from_millis(900))
+        .build()
+        .ok()?;
+    let resp = client
+        .get("http://127.0.0.1:11434/api/tags")
+        .send()
+        .await
+        .ok()?;
+    if !resp.status().is_success() {
+        return None;
+    }
+    let body: serde_json::Value = resp.json().await.ok()?;
+    let models = body["models"]
+        .as_array()
+        .map(|arr| {
+            arr.iter()
+                .filter_map(|m| m.get("name").and_then(|v| v.as_str()).map(str::to_string))
+                .collect()
+        })
+        .unwrap_or_default();
+    Some(models)
+}
+
+async fn build_enrichment_config(
+    db: &Database,
+    secrets: &Arc<dyn SecretStore>,
+    local_ai_enabled: bool,
+) -> ExternalEnrichmentConfig {
+    let agency_repo = AgencyRepo::new(db.clone());
+    let mut cloud_llm = None;
+    if let Ok(providers) = agency_repo.list_ai_providers().await {
+        for p in providers.into_iter().filter(|p| p.enabled && !p.is_local) {
+            let Some(ref kc_ref) = p.keychain_reference else { continue };
+            let Some(key) = secrets.get_secret(kc_ref).ok().flatten().filter(|k| !k.trim().is_empty()) else {
+                continue;
+            };
+            let base_url = p
+                .base_url
+                .clone()
+                .unwrap_or_else(|| "https://api.openai.com/v1".into());
+            let model = p
+                .default_model
+                .clone()
+                .unwrap_or_else(|| "gpt-4.1-mini".into());
+            cloud_llm = Some((p.name, base_url, key, model));
+            break;
+        }
+    }
+
+    let mut serper_api_key = None;
+    if let Ok(sources) = agency_repo.list_discovery_sources().await {
+        for s in sources
+            .into_iter()
+            .filter(|s| s.enabled && s.source_type == "serper_search")
+        {
+            let kc_ref = s
+                .configuration_json
+                .as_deref()
+                .and_then(|raw| serde_json::from_str::<serde_json::Value>(raw).ok())
+                .and_then(|v| v["keychain_reference"].as_str().map(str::to_string));
+            if let Some(ref r) = kc_ref {
+                if let Some(key) = secrets.get_secret(r).ok().flatten().filter(|k| !k.trim().is_empty()) {
+                    serper_api_key = Some(key);
+                    break;
+                }
+            }
+        }
+    }
+
+    let mem = sample_macos_memory();
+    ExternalEnrichmentConfig {
+        cloud_llm,
+        serper_api_key,
+        allow_local_ollama: local_ai_enabled && !mem.should_throttle_local_ai(),
+    }
 }
 
 struct DiscoveryJobHandler {
@@ -457,6 +566,8 @@ impl JobHandler for DiscoveryJobHandler {
 
 struct ResearchJobHandler {
     intel_db: Database,
+    secrets: Arc<dyn SecretStore>,
+    local_ai_enabled: Arc<AtomicBool>,
     bus: EventBus,
 }
 
@@ -473,7 +584,38 @@ impl JobHandler for ResearchJobHandler {
             events::RESEARCH_PROGRESS,
             serde_json::json!({ "company_id": company_id, "stage": "crawling" }),
         );
-        let report = service.research_company(company_id).await?;
+        let cfg = build_enrichment_config(
+            &self.intel_db,
+            &self.secrets,
+            self.local_ai_enabled.load(Ordering::SeqCst),
+        )
+        .await;
+        let report = service.research_company_with_config(company_id, cfg).await?;
+
+        // Automatically queue email bounce verification + legal eligibility check for all new contacts
+        let contact_repo = ContactRepo::new(self.intel_db.clone());
+        let job_repo = JobRepo::new(self.intel_db.clone());
+        if let Ok(contacts) = contact_repo.list(Some(company_id), 25).await {
+            for ct in contacts {
+                if let Some(ref em) = ct.email {
+                    if !em.trim().is_empty()
+                        && ct.email_status.as_deref().unwrap_or("unverified") == "unverified"
+                    {
+                        let idem = format!("verify:{}:{}", ct.id, em.to_ascii_lowercase());
+                        let _ = job_repo
+                            .enqueue(
+                                job_types::JOB_VERIFICATION,
+                                serde_json::json!({ "contact_id": ct.id, "email": em }),
+                                4,
+                                3,
+                                Some(&idem),
+                            )
+                            .await;
+                    }
+                }
+            }
+        }
+
         self.bus.emit(
             events::RESEARCH_COMPLETED,
             serde_json::json!({ "company_id": company_id, "report_id": report.id }),
@@ -484,6 +626,7 @@ impl JobHandler for ResearchJobHandler {
 
 struct VerificationJobHandler {
     db: Database,
+    bus: EventBus,
 }
 
 #[async_trait]
@@ -498,7 +641,27 @@ impl JobHandler for VerificationJobHandler {
             .as_str()
             .ok_or_else(|| DomainError::Validation("missing email".into()))?;
         let svc = EmailVerificationService::new(self.db.clone());
-        svc.verify_contact(contact_id, email).await?;
+        let ver = svc.verify_contact(contact_id, email).await?;
+
+        // Automatically run jurisdiction-aware legal eligibility check right after email verification
+        let contact_repo = ContactRepo::new(self.db.clone());
+        let compliance = ComplianceService::new(self.db.clone());
+        let mut elig_result = "unknown".to_string();
+        if let Ok(updated_contact) = contact_repo.get(contact_id).await {
+            if let Ok(check) = compliance.evaluate_eligibility(&updated_contact, None).await {
+                elig_result = check.result;
+            }
+        }
+        self.bus.emit(
+            events::JOB_PROGRESS,
+            serde_json::json!({
+                "stage": "verified_and_checked",
+                "contact_id": contact_id,
+                "email": email,
+                "email_status": ver.status,
+                "eligibility": elig_result
+            }),
+        );
         Ok(())
     }
 }
@@ -573,14 +736,14 @@ impl AppServices {
         let config = AppConfig::load_or_default(&paths.config_dir.join("config.toml"));
         let db = Database::open_path(&paths.database_file).await?;
         let secrets: Arc<dyn SecretStore> = Arc::new(MacOsKeychainStore::default_service());
-        Self::build(db, paths, config, secrets).await
+        Self::build(db, paths, config, secrets, true).await
     }
 
     pub async fn boot_in_memory(paths: AppPaths) -> DomainResult<Self> {
         let config = AppConfig::default();
         let db = Database::open_in_memory().await?;
         let secrets: Arc<dyn SecretStore> = Arc::new(InMemorySecretStore::new());
-        Self::build(db, paths, config, secrets).await
+        Self::build(db, paths, config, secrets, false).await
     }
 
     async fn build(
@@ -588,10 +751,21 @@ impl AppServices {
         paths: AppPaths,
         config: AppConfig,
         secrets: Arc<dyn SecretStore>,
+        allow_ollama_autostart: bool,
     ) -> DomainResult<Self> {
         let agency_repo = AgencyRepo::new(db.clone());
         agency_repo.seed_default_services().await?;
         agency_repo.seed_default_discovery_sources().await?;
+
+        let saved_local_ai = agency_repo
+            .get_setting("local_ai_enabled")
+            .await
+            .ok()
+            .flatten()
+            .and_then(|v| v.as_bool())
+            .unwrap_or_else(|| allow_ollama_autostart && find_ollama_binary().is_some());
+        let local_ai_enabled = Arc::new(AtomicBool::new(saved_local_ai));
+        let ollama_child = Arc::new(tokio::sync::Mutex::new(None));
 
         let saved_cursor = agency_repo
             .get_setting("discovery_cursor")
@@ -616,12 +790,17 @@ impl AppServices {
             job_types::JOB_RESEARCH,
             Arc::new(ResearchJobHandler {
                 intel_db: db.clone(),
+                secrets: secrets.clone(),
+                local_ai_enabled: local_ai_enabled.clone(),
                 bus: bus.clone(),
             }),
         );
         supervisor.register_handler(
             job_types::JOB_VERIFICATION,
-            Arc::new(VerificationJobHandler { db: db.clone() }),
+            Arc::new(VerificationJobHandler {
+                db: db.clone(),
+                bus: bus.clone(),
+            }),
         );
         supervisor.register_handler(
             job_types::JOB_DOMAIN_HEALTH,
@@ -658,14 +837,42 @@ impl AppServices {
             .max(120);
         let discovery_interval_secs = Arc::new(AtomicU64::new(saved_interval));
 
-        // Continuous app-open-only lead discovery loop: runs forever while app stays open & unpaused.
+        // Continuous app-open-only lead discovery + auto-verification + legal compliance sweep.
         let sched_repo = agency_repo.clone();
         let sched_sup = supervisor.clone();
+        let sched_db = db.clone();
         let sched_interval = discovery_interval_secs.clone();
         let sched_cancel = supervisor.cancel_token();
         tokio::spawn(async move {
             loop {
                 let wait_secs = sched_interval.load(Ordering::SeqCst).max(30);
+                if !sched_sup.is_global_paused() {
+                    // Auto-sweep any unverified contacts (old or new) for bounce check + legal check
+                    let ct_repo = ContactRepo::new(sched_db.clone());
+                    if let Ok(unverified) = ct_repo.list_unverified_with_email(20).await {
+                        for ct in unverified {
+                            if let Some(ref em) = ct.email {
+                                let idem = format!("verify:{}:{}", ct.id, em.to_ascii_lowercase());
+                                let _ = sched_sup
+                                    .enqueue(
+                                        job_types::JOB_VERIFICATION,
+                                        serde_json::json!({ "contact_id": ct.id, "email": em }),
+                                        4,
+                                        3,
+                                        Some(&idem),
+                                    )
+                                    .await;
+                            }
+                        }
+                    }
+                    // Also evaluate legal eligibility for any verified contacts missing an eligibility record
+                    let compliance_bg = ComplianceService::new(sched_db.clone());
+                    if let Ok(missing_elig) = ct_repo.list_verified_without_eligibility(30).await {
+                        for ct in missing_elig {
+                            let _ = compliance_bg.evaluate_eligibility(&ct, None).await;
+                        }
+                    }
+                }
                 if !sched_sup.is_global_paused() && !sched_sup.is_discovery_paused() {
                     if let Ok(sources) = sched_repo.list_discovery_sources().await {
                         let bucket = chrono::Utc::now().timestamp().max(0) as u64 / wait_secs;
@@ -693,7 +900,44 @@ impl AppServices {
             }
         });
 
-        let local_ai_default = config.local_ai_enabled;
+        // Auto-start Ollama while the app is open (if installed & enabled & memory permits).
+        // Stopped automatically on app quit so no background daemon lingers!
+        if allow_ollama_autostart && saved_local_ai {
+            let child_slot = ollama_child.clone();
+            let bus_ollama = bus.clone();
+            tokio::spawn(async move {
+                if probe_ollama_models().await.is_some() {
+                    tracing::info!("ollama already running externally on 127.0.0.1:11434");
+                    return;
+                }
+                if sample_macos_memory().should_throttle_local_ai() {
+                    tracing::warn!("skipping ollama auto-start due to high macOS memory pressure");
+                    return;
+                }
+                if let Some(bin) = find_ollama_binary() {
+                    match std::process::Command::new(&bin)
+                        .arg("serve")
+                        .stdin(std::process::Stdio::null())
+                        .stdout(std::process::Stdio::null())
+                        .stderr(std::process::Stdio::null())
+                        .spawn()
+                    {
+                        Ok(child) => {
+                            let mut guard = child_slot.lock().await;
+                            *guard = Some(child);
+                            drop(guard);
+                            tracing::info!("started managed ollama serve from {}", bin.display());
+                            bus_ollama.emit(
+                                events::SYSTEM_HEALTH_CHANGED,
+                                serde_json::json!({ "ollama": "started_managed" }),
+                            );
+                        }
+                        Err(e) => tracing::warn!("failed starting ollama serve: {e}"),
+                    }
+                }
+            });
+        }
+
         Ok(Self {
             company_repo: CompanyRepo::new(db.clone()),
             contact_repo: ContactRepo::new(db.clone()),
@@ -722,17 +966,107 @@ impl AppServices {
             bus,
             supervisor,
             secrets,
-            local_ai_enabled: Arc::new(AtomicBool::new(local_ai_default)),
+            local_ai_enabled,
             discovery_interval_secs,
             discovery_cursor,
             discovery_regions,
+            ollama_child,
             started_at: Instant::now(),
         })
     }
 
     pub async fn shutdown(&self) {
         let _ = self.supervisor.shutdown().await;
+        self.stop_managed_ollama().await;
         self.db.checkpoint_and_close().await;
+    }
+
+    pub async fn get_ollama_status(&self) -> OllamaStatus {
+        let binary = find_ollama_binary();
+        let models = probe_ollama_models().await;
+        let running = models.is_some();
+        let managed = self.ollama_child.lock().await.is_some();
+        OllamaStatus {
+            installed: binary.is_some(),
+            binary_path: binary.map(|p| p.display().to_string()),
+            running,
+            managed_by_app: managed,
+            models: models.unwrap_or_default(),
+            auto_start_enabled: self.local_ai_enabled.load(Ordering::SeqCst),
+        }
+    }
+
+    pub async fn start_ollama_now(&self) -> DomainResult<OllamaStatus> {
+        if probe_ollama_models().await.is_some() {
+            return Ok(self.get_ollama_status().await);
+        }
+        let bin = find_ollama_binary()
+            .ok_or_else(|| DomainError::NotFound { entity: "ollama".into(), id: "binary".into() })?;
+        let child = std::process::Command::new(&bin)
+            .arg("serve")
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .spawn()
+            .map_err(|e| DomainError::Provider(format!("failed to start ollama serve: {e}")))?;
+        {
+            let mut guard = self.ollama_child.lock().await;
+            *guard = Some(child);
+        }
+        // Wait briefly for Ollama API to become ready
+        for _ in 0..8 {
+            if probe_ollama_models().await.is_some() {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(350)).await;
+        }
+        Ok(self.get_ollama_status().await)
+    }
+
+    pub async fn stop_managed_ollama(&self) {
+        let mut guard = self.ollama_child.lock().await;
+        if let Some(mut child) = guard.take() {
+            let _ = child.kill();
+            let _ = child.wait();
+            tracing::info!("stopped managed ollama serve cleanly on exit");
+        }
+    }
+
+    /// One-click save for search/discovery API keys (Serper, Brave, Google Places) directly from Settings.
+    /// Stores the key strictly in macOS Keychain and creates/updates the matching discovery source.
+    pub async fn save_discovery_api_key(
+        &self,
+        source_type: &str,
+        name: &str,
+        api_key: &str,
+    ) -> DomainResult<DiscoverySource> {
+        let existing = self
+            .agency_repo
+            .list_discovery_sources()
+            .await?
+            .into_iter()
+            .find(|s| s.source_type == source_type);
+        let id = existing.as_ref().map(|s| s.id.clone());
+        let cfg = existing
+            .as_ref()
+            .and_then(|s| s.configuration_json.clone())
+            .unwrap_or_else(|| {
+                serde_json::json!({
+                    "limit": 15,
+                    "auto_research": true,
+                    "min_quality_score": 40
+                })
+                .to_string()
+            });
+        self.save_discovery_source(
+            id,
+            existing.map(|s| s.name).unwrap_or_else(|| name.to_string()),
+            source_type.to_string(),
+            cfg,
+            Some(api_key.trim().to_string()),
+            true,
+        )
+        .await
     }
 
     // --- Dashboard, Health & Backup ---
@@ -1015,7 +1349,23 @@ impl AppServices {
             created_at: now.clone(),
             updated_at: now,
         };
-        self.contacts.add_contact(contact).await
+        let contact = self.contacts.add_contact(contact).await?;
+        if let Some(ref em) = contact.email {
+            if !em.trim().is_empty() {
+                let idem = format!("verify:{}:{}", contact.id, em.to_ascii_lowercase());
+                let _ = self
+                    .supervisor
+                    .enqueue(
+                        job_types::JOB_VERIFICATION,
+                        serde_json::json!({ "contact_id": contact.id, "email": em }),
+                        4,
+                        3,
+                        Some(&idem),
+                    )
+                    .await;
+            }
+        }
+        Ok(contact)
     }
 
     pub async fn discover_contacts_from_website(&self, company_id: &str) -> DomainResult<Vec<Contact>> {
@@ -1027,16 +1377,48 @@ impl AppServices {
         let crawler = WebCrawler::default_mac()?;
         let page = crawler.fetch_page(url).await?;
         let mut created = Vec::new();
-        for email in page.emails_found {
-            let exists = self.email_repo.find_contact_id_by_email(&email).await?;
-            if exists.is_some() {
+        let mut used_emails = std::collections::HashSet::new();
+
+        for (person_name, title) in page.decision_makers {
+            if self
+                .email_repo
+                .find_contact_id_by_name(&company.id, &person_name)
+                .await?
+                .is_some()
+            {
                 continue;
+            }
+            let matched = crawler::match_email_to_person(&person_name, &page.emails_found)
+                .filter(|em| used_emails.insert(em.clone()));
+            if let Some(ref em) = matched {
+                if self.email_repo.find_contact_id_by_email(em).await?.is_some() {
+                    continue;
+                }
             }
             let c = self
                 .add_contact(
                     company.id.clone(),
+                    person_name,
+                    Some(title),
+                    matched,
+                    company.country.clone(),
+                )
+                .await?;
+            created.push(c);
+        }
+
+        for email in page.emails_found {
+            if used_emails.contains(&email)
+                || self.email_repo.find_contact_id_by_email(&email).await?.is_some()
+            {
+                continue;
+            }
+            let is_role = crawler::is_role_based_email(&email);
+            let c = self
+                .add_contact(
+                    company.id.clone(),
                     email.split('@').next().unwrap_or("Contact").to_string(),
-                    Some("Public Email".into()),
+                    Some(if is_role { "Generic / Role Inbox" } else { "Direct Contact" }.into()),
                     Some(email),
                     company.country.clone(),
                 )
@@ -1048,6 +1430,10 @@ impl AppServices {
 
     pub async fn list_contacts(&self, company_id: Option<&str>, limit: i64) -> DomainResult<Vec<Contact>> {
         self.contacts.list_contacts(company_id, limit).await
+    }
+
+    pub async fn list_curated_leads(&self, limit: i64) -> DomainResult<Vec<CuratedLead>> {
+        self.contact_repo.list_curated_leads(limit).await
     }
 
     pub async fn verify_contact_email(&self, contact_id: &str, email: &str) -> DomainResult<EmailVerificationRecord> {

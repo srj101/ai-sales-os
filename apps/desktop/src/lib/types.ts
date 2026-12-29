@@ -172,9 +172,52 @@ export interface Contact {
   email: string | null;
   email_status: string | null;
   phone: string | null;
+  linkedin_url: string | null;
   country: string | null;
   created_at: string;
   updated_at: string;
+}
+
+export interface OllamaStatus {
+  installed: boolean;
+  binary_path: string | null;
+  running: boolean;
+  managed_by_app: boolean;
+  models: string[];
+  auto_start_enabled: boolean;
+}
+
+export interface CuratedLead {
+  contact_id: string;
+  company_id: string;
+  company_name: string;
+  company_domain: string | null;
+  company_score: number;
+  company_status: string;
+  industry: string | null;
+  city: string | null;
+  country: string | null;
+  employee_range: string | null;
+  collection_source: string | null;
+  pain_point: string | null;
+  pitch_summary: string | null;
+  full_name: string | null;
+  job_title: string | null;
+  seniority: string | null;
+  email: string | null;
+  phone: string | null;
+  linkedin_url: string | null;
+  email_status: string;
+  bounce_risk: string | null;
+  is_role_based: boolean;
+  catch_all: boolean;
+  eligibility_result: string | null;
+  jurisdiction: string | null;
+  legal_basis: string | null;
+  eligibility_reason: string | null;
+  is_suppressed: boolean;
+  signal: "green" | "yellow" | "red";
+  readiness_label: string;
 }
 
 export interface EligibilityCheck {

@@ -1,9 +1,10 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { CheckCircle2, Search, ShieldAlert, UserPlus } from "lucide-react";
 import { api } from "../lib/api";
 import type {
   Company,
   Contact,
+  CuratedLead,
   EligibilityCheck,
   Opportunity,
   ResearchEvidence,
@@ -81,7 +82,14 @@ export function CompaniesView(props: {
                     }`}
                   >
                     <td className="px-3 py-2.5">
-                      <div className="font-medium">{c.name}</div>
+                      <div className="flex items-center gap-1.5 font-medium">
+                        <span>{c.name}</span>
+                        {c.source_status === "low_fit" && (
+                          <span className="rounded bg-amber-100 px-1.5 py-0.5 font-mono text-[9px] text-amber-800">
+                            low fit
+                          </span>
+                        )}
+                      </div>
                       <div className="font-mono text-[10px] text-muted">
                         {c.primary_domain ?? "—"} · {c.collection_source ?? "manual"}
                       </div>
@@ -176,16 +184,41 @@ export function CompaniesView(props: {
                 <p className="mt-1 text-muted">None extracted yet — click Enrich or Scan public emails.</p>
               ) : (
                 <div className="mt-1.5 space-y-1">
-                  {companyContacts.map((ct) => (
-                    <div key={ct.id} className="rounded border border-hairline bg-canvas px-2 py-1.5">
-                      <div className="font-medium">
-                        {ct.full_name ?? "Contact"} · <span className="text-muted">{ct.job_title ?? "Role unknown"}</span>
+                  {companyContacts.map((ct) => {
+                    const isGeneric = (ct.job_title ?? "").toLowerCase().includes("generic");
+                    return (
+                      <div key={ct.id} className="rounded border border-hairline bg-canvas px-2 py-1.5">
+                        <div className="flex items-center justify-between gap-2">
+                          <div className="font-medium">
+                            {ct.full_name ?? "Contact"} ·{" "}
+                            <span className="text-muted">{ct.job_title ?? "Role unknown"}</span>
+                          </div>
+                          <span
+                            className={`rounded px-1.5 py-0.5 font-mono text-[9px] ${
+                              isGeneric
+                                ? "bg-slate-200 text-slate-600"
+                                : "bg-teal-50 text-teal-800"
+                            }`}
+                          >
+                            {isGeneric ? "generic" : "person"}
+                          </span>
+                        </div>
+                        <div className="flex items-center justify-between gap-2 font-mono text-[10px] text-muted">
+                          <span className="truncate">
+                            {ct.email ?? "—"} {ct.phone ? `· ${ct.phone}` : ""}
+                          </span>
+                          {ct.linkedin_url && (
+                            <button
+                              onClick={() => api.openExternalUrl(ct.linkedin_url!)}
+                              className="shrink-0 text-accent hover:underline"
+                            >
+                              LinkedIn ↗
+                            </button>
+                          )}
+                        </div>
                       </div>
-                      <div className="font-mono text-[10px] text-muted">
-                        {ct.email ?? "—"} {ct.phone ? `· ${ct.phone}` : ""}
-                      </div>
-                    </div>
-                  ))}
+                    );
+                  })}
                 </div>
               )}
             </div>
@@ -311,6 +344,19 @@ export function ContactsView(props: {
   const [supEmail, setSupEmail] = useState("");
   const [supReason, setSupReason] = useState("unsubscribe");
   const [lastCheck, setLastCheck] = useState<EligibilityCheck | null>(null);
+  const [curated, setCurated] = useState<CuratedLead[]>([]);
+  const [viewMode, setViewMode] = useState<"green" | "yellow" | "red" | "all">("green");
+
+  useEffect(() => {
+    api.listCuratedLeads(250).then(setCurated).catch(() => {});
+  }, [contacts, suppressions]);
+
+  const greenCount = curated.filter((l) => l.signal === "green").length;
+  const yellowCount = curated.filter((l) => l.signal === "yellow").length;
+  const redCount = curated.filter((l) => l.signal === "red").length;
+  const filteredCurated = curated.filter((l) =>
+    viewMode === "all" ? true : l.signal === viewMode,
+  );
 
   const handleAddContact = async () => {
     const targetCompany = companyId || companies[0]?.id;
@@ -427,7 +473,171 @@ export function ContactsView(props: {
         </div>
       </div>
 
-      <div className="overflow-hidden rounded-lg border border-hairline bg-surface">
+      {/* Curated Green-Signal Ready-to-Email List (auto-verified & compliance-checked in background) */}
+      <div className="rounded-lg border border-hairline bg-surface p-4 text-xs">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div>
+            <h3 className="text-sm font-semibold">Curated Ready-to-Email List</h3>
+            <p className="mt-0.5 text-muted">
+              Every email is automatically bounce-verified and jurisdiction-checked in the background. Green signals are direct decision-makers with low bounce risk and eligible status.
+            </p>
+          </div>
+          <div className="flex flex-wrap gap-1.5 font-mono text-[11px]">
+            <button
+              onClick={() => setViewMode("green")}
+              className={`rounded-full border px-2.5 py-1 ${
+                viewMode === "green"
+                  ? "border-emerald-600 bg-emerald-50 font-semibold text-emerald-800"
+                  : "border-hairline bg-canvas text-muted"
+              }`}
+            >
+              ● Ready ({greenCount})
+            </button>
+            <button
+              onClick={() => setViewMode("yellow")}
+              className={`rounded-full border px-2.5 py-1 ${
+                viewMode === "yellow"
+                  ? "border-amber-600 bg-amber-50 font-semibold text-amber-800"
+                  : "border-hairline bg-canvas text-muted"
+              }`}
+            >
+              ● Checking / Review ({yellowCount})
+            </button>
+            <button
+              onClick={() => setViewMode("red")}
+              className={`rounded-full border px-2.5 py-1 ${
+                viewMode === "red"
+                  ? "border-red-600 bg-red-50 font-semibold text-red-800"
+                  : "border-hairline bg-canvas text-muted"
+              }`}
+            >
+              ● Blocked ({redCount})
+            </button>
+            <button
+              onClick={() => setViewMode("all")}
+              className={`rounded-full border px-2.5 py-1 ${
+                viewMode === "all"
+                  ? "border-accent bg-blue-50 font-semibold text-accent"
+                  : "border-hairline bg-canvas text-muted"
+              }`}
+            >
+              All ({curated.length})
+            </button>
+          </div>
+        </div>
+
+        <div className="mt-3 overflow-x-auto rounded border border-hairline">
+          <table className="w-full text-left text-xs">
+            <thead className="border-b border-hairline bg-canvas text-[11px] font-medium text-muted">
+              <tr>
+                <th className="px-3 py-2">Signal</th>
+                <th className="px-3 py-2">Person / Role</th>
+                <th className="px-3 py-2">Company / Score</th>
+                <th className="px-3 py-2">Email / Risk</th>
+                <th className="px-3 py-2">Legal Status</th>
+                <th className="px-3 py-2 text-right">Action</th>
+              </tr>
+            </thead>
+            <tbody className="divide-y divide-hairline">
+              {filteredCurated.length === 0 ? (
+                <tr>
+                  <td colSpan={6} className="px-3 py-6 text-center text-muted">
+                    {viewMode === "green"
+                      ? "No green-signal leads yet — background verification & compliance checks run automatically as new decision-makers are discovered."
+                      : "No contacts in this bucket."}
+                  </td>
+                </tr>
+              ) : (
+                filteredCurated.map((l) => (
+                  <tr key={l.contact_id} className="hover:bg-canvas">
+                    <td className="px-3 py-2">
+                      <span
+                        className={`inline-flex items-center gap-1 rounded-full px-2 py-0.5 font-mono text-[10px] font-semibold ${
+                          l.signal === "green"
+                            ? "bg-emerald-50 text-emerald-800"
+                            : l.signal === "red"
+                              ? "bg-red-50 text-red-800"
+                              : "bg-amber-50 text-amber-800"
+                        }`}
+                        title={l.readiness_label}
+                      >
+                        <span
+                          className={`h-1.5 w-1.5 rounded-full ${
+                            l.signal === "green"
+                              ? "bg-emerald-600"
+                              : l.signal === "red"
+                                ? "bg-red-600"
+                                : "bg-amber-500"
+                          }`}
+                        />
+                        {l.signal === "green" ? "READY" : l.signal === "red" ? "BLOCKED" : "REVIEW"}
+                      </span>
+                    </td>
+                    <td className="px-3 py-2">
+                      <div className="flex items-center gap-1.5 font-medium">
+                        <span>{l.full_name ?? "—"}</span>
+                        {l.linkedin_url && (
+                          <button
+                            onClick={() => api.openExternalUrl(l.linkedin_url!)}
+                            className="font-mono text-[10px] text-accent hover:underline"
+                          >
+                            in ↗
+                          </button>
+                        )}
+                      </div>
+                      <div className="text-[10px] text-muted">{l.job_title ?? "—"}</div>
+                    </td>
+                    <td className="px-3 py-2">
+                      <div className="font-medium">{l.company_name}</div>
+                      <div className="font-mono text-[10px] text-muted">
+                        {l.company_score.toFixed(0)}/100 · {[l.city, l.country].filter(Boolean).join(", ") || "—"}
+                      </div>
+                    </td>
+                    <td className="px-3 py-2 font-mono text-[10px]">
+                      <div>{l.email ?? "—"}</div>
+                      <div className="text-muted">
+                        {l.email_status}
+                        {l.bounce_risk ? ` · risk: ${l.bounce_risk}` : ""}
+                        {l.is_role_based ? " · generic" : ""}
+                      </div>
+                    </td>
+                    <td className="px-3 py-2 text-[10px]">
+                      <div className="font-medium text-ink">{l.readiness_label}</div>
+                      <div className="font-mono text-muted">
+                        {l.jurisdiction ?? "pending"}
+                        {l.legal_basis ? ` · ${l.legal_basis}` : ""}
+                      </div>
+                    </td>
+                    <td className="px-3 py-2 text-right">
+                      {l.email && (
+                        <button
+                          onClick={async () => {
+                            try {
+                              await navigator.clipboard.writeText(l.email!);
+                              onNotify(`Copied ${l.email}`);
+                            } catch {
+                              onNotify(l.email!);
+                            }
+                          }}
+                          className="rounded border border-hairline bg-canvas px-2 py-0.5 text-[10px] hover:border-accent hover:text-accent"
+                        >
+                          Copy
+                        </button>
+                      )}
+                    </td>
+                  </tr>
+                ))
+              )}
+            </tbody>
+          </table>
+        </div>
+      </div>
+
+      <details className="rounded-lg border border-hairline bg-surface">
+        <summary className="cursor-pointer px-4 py-2.5 text-xs font-medium text-muted hover:text-ink">
+          All contacts & manual re-check ({contacts.length})
+        </summary>
+        <div className="overflow-hidden border-t border-hairline">
         <table className="w-full text-left text-xs">
           <thead className="border-b border-hairline bg-canvas text-[11px] font-medium text-muted">
             <tr>
@@ -448,7 +658,19 @@ export function ContactsView(props: {
             ) : (
               contacts.map((c) => (
                 <tr key={c.id}>
-                  <td className="px-3.5 py-2 font-medium">{c.full_name ?? "—"}</td>
+                  <td className="px-3.5 py-2 font-medium">
+                    <div className="flex items-center gap-1.5">
+                      <span>{c.full_name ?? "—"}</span>
+                      {c.linkedin_url && (
+                        <button
+                          onClick={() => api.openExternalUrl(c.linkedin_url!)}
+                          className="font-mono text-[10px] text-accent hover:underline"
+                        >
+                          LinkedIn ↗
+                        </button>
+                      )}
+                    </div>
+                  </td>
                   <td className="px-3.5 py-2 text-muted">
                     {c.job_title ?? "—"} ({c.seniority ?? "—"})
                   </td>
@@ -459,9 +681,24 @@ export function ContactsView(props: {
                       {c.email && (
                         <button
                           onClick={async () => {
-                            await api.verifyContactEmail(c.id, c.email!);
-                            onNotify(`Verified MX/syntax for ${c.email}.`);
-                            await onRefresh();
+                            try {
+                              const res = await api.verifyContactEmail(c.id, c.email!);
+                              let detail = res.status;
+                              if (res.details_json) {
+                                try {
+                                  const d = JSON.parse(res.details_json);
+                                  if (d.bounce_risk) detail += ` · bounce risk: ${d.bounce_risk}`;
+                                  if (d.suggested_typo_fix) detail += ` · did you mean @${d.suggested_typo_fix}?`;
+                                  if (d.is_role_based) detail += " · generic role inbox";
+                                } catch {
+                                  // ignore parse errors
+                                }
+                              }
+                              onNotify(`${c.email} → ${detail}`);
+                              await onRefresh();
+                            } catch (err) {
+                              onNotify(`Verify failed: ${String(err)}`);
+                            }
                           }}
                           className="rounded border border-hairline px-2 py-0.5 text-[11px] hover:border-accent hover:text-accent"
                         >
@@ -485,7 +722,8 @@ export function ContactsView(props: {
             )}
           </tbody>
         </table>
-      </div>
+        </div>
+      </details>
     </div>
   );
 }

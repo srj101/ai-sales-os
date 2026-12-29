@@ -516,6 +516,7 @@ export default function App() {
               health={health}
               services={services}
               providers={providers}
+              sources={discoverySources}
               onRefresh={refresh}
               onNotify={setNotice}
             />

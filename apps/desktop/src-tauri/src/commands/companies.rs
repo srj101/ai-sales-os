@@ -280,6 +280,18 @@ pub async fn list_contacts(
 }
 
 #[tauri::command]
+pub async fn list_curated_leads(
+    limit: Option<i64>,
+    state: State<'_, AppState>,
+) -> Result<Vec<application::CuratedLead>, String> {
+    state
+        .services
+        .list_curated_leads(limit.unwrap_or(200))
+        .await
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
 pub async fn verify_contact_email(
     contact_id: String,
     email: String,

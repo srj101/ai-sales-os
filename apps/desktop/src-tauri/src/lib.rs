@@ -55,6 +55,7 @@ pub fn run() {
             commands::companies::add_contact,
             commands::companies::discover_contacts_from_website,
             commands::companies::list_contacts,
+            commands::companies::list_curated_leads,
             commands::companies::verify_contact_email,
             // Compliance
             commands::compliance::check_contact_eligibility,
@@ -125,6 +126,10 @@ pub fn run() {
             commands::system::list_ai_providers,
             commands::system::save_ai_provider,
             commands::system::set_local_ai_enabled,
+            commands::system::get_ollama_status,
+            commands::system::start_ollama_now,
+            commands::system::stop_ollama_now,
+            commands::system::save_discovery_api_key,
             commands::system::open_external_url,
             commands::system::backup_database_now,
         ])

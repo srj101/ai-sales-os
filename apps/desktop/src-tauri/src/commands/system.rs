@@ -44,6 +44,44 @@ pub async fn set_local_ai_enabled(
 }
 
 #[tauri::command]
+pub async fn get_ollama_status(
+    state: State<'_, AppState>,
+) -> Result<application::OllamaStatus, String> {
+    Ok(state.services.get_ollama_status().await)
+}
+
+#[tauri::command]
+pub async fn start_ollama_now(
+    state: State<'_, AppState>,
+) -> Result<application::OllamaStatus, String> {
+    state
+        .services
+        .start_ollama_now()
+        .await
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub async fn stop_ollama_now(state: State<'_, AppState>) -> Result<application::OllamaStatus, String> {
+    state.services.stop_managed_ollama().await;
+    Ok(state.services.get_ollama_status().await)
+}
+
+#[tauri::command]
+pub async fn save_discovery_api_key(
+    source_type: String,
+    name: String,
+    api_key: String,
+    state: State<'_, AppState>,
+) -> Result<domain::DiscoverySource, String> {
+    state
+        .services
+        .save_discovery_api_key(&source_type, &name, &api_key)
+        .await
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
 pub async fn open_external_url(url: String, state: State<'_, AppState>) -> Result<(), String> {
     state
         .services

@@ -1,6 +1,42 @@
 use crate::{map_sqlx_err, Database};
 use domain::{new_id, now_iso, Contact, DomainError, DomainResult, EmailVerificationRecord};
+use serde::{Deserialize, Serialize};
 use sqlx::Row;
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct CuratedLead {
+    pub contact_id: String,
+    pub company_id: String,
+    pub company_name: String,
+    pub company_domain: Option<String>,
+    pub company_score: f64,
+    pub company_status: String,
+    pub industry: Option<String>,
+    pub city: Option<String>,
+    pub country: Option<String>,
+    pub employee_range: Option<String>,
+    pub collection_source: Option<String>,
+    pub pain_point: Option<String>,
+    pub pitch_summary: Option<String>,
+    pub full_name: Option<String>,
+    pub job_title: Option<String>,
+    pub seniority: Option<String>,
+    pub email: Option<String>,
+    pub phone: Option<String>,
+    pub linkedin_url: Option<String>,
+    pub email_status: String,
+    pub bounce_risk: Option<String>,
+    pub is_role_based: bool,
+    pub catch_all: bool,
+    pub eligibility_result: Option<String>,
+    pub jurisdiction: Option<String>,
+    pub legal_basis: Option<String>,
+    pub eligibility_reason: Option<String>,
+    pub is_suppressed: bool,
+    /// `"green"` (ready to email), `"yellow"` (verifying / review / consent needed), `"red"` (blocked / bounce / suppressed)
+    pub signal: String,
+    pub readiness_label: String,
+}
 
 #[derive(Clone)]
 pub struct ContactRepo {
@@ -113,6 +149,203 @@ impl ContactRepo {
             checked_at: now,
             details_json,
         })
+    }
+
+    pub async fn list_unverified_with_email(&self, limit: i64) -> DomainResult<Vec<Contact>> {
+        let rows = sqlx::query(
+            "SELECT * FROM contacts
+             WHERE email IS NOT NULL AND TRIM(email) != ''
+               AND (email_status IS NULL OR email_status = 'unverified')
+             ORDER BY updated_at DESC LIMIT ?",
+        )
+        .bind(limit)
+        .fetch_all(self.db.pool())
+        .await
+        .map_err(map_sqlx_err)?;
+        Ok(rows.iter().map(row_to_contact).collect())
+    }
+
+    pub async fn list_verified_without_eligibility(&self, limit: i64) -> DomainResult<Vec<Contact>> {
+        let rows = sqlx::query(
+            "SELECT c.* FROM contacts c
+             WHERE c.email IS NOT NULL AND TRIM(c.email) != ''
+               AND c.email_status IS NOT NULL AND c.email_status != 'unverified'
+               AND NOT EXISTS (
+                   SELECT 1 FROM eligibility_checks e WHERE e.contact_id = c.id
+               )
+             ORDER BY c.updated_at DESC LIMIT ?",
+        )
+        .bind(limit)
+        .fetch_all(self.db.pool())
+        .await
+        .map_err(map_sqlx_err)?;
+        Ok(rows.iter().map(row_to_contact).collect())
+    }
+
+    /// Returns a curated, background-verified & compliance-evaluated lead list with green/yellow/red signals.
+    pub async fn list_curated_leads(&self, limit: i64) -> DomainResult<Vec<CuratedLead>> {
+        let rows = sqlx::query(
+            "SELECT
+                ct.id AS contact_id,
+                ct.company_id AS company_id,
+                co.name AS company_name,
+                co.primary_domain AS company_domain,
+                co.lead_score AS company_score,
+                co.source_status AS company_status,
+                co.industry AS industry,
+                co.city AS city,
+                COALESCE(ct.country, co.country) AS country,
+                co.employee_range AS employee_range,
+                co.collection_source AS collection_source,
+                co.pain_point AS pain_point,
+                co.pitch_summary AS pitch_summary,
+                ct.full_name AS full_name,
+                ct.job_title AS job_title,
+                ct.seniority AS seniority,
+                ct.email AS email,
+                COALESCE(ct.phone, co.phone) AS phone,
+                ct.linkedin_url AS linkedin_url,
+                COALESCE(ct.email_status, 'unverified') AS email_status,
+                (
+                    SELECT ev.details_json FROM email_verifications ev
+                    WHERE ev.contact_id = ct.id
+                    ORDER BY ev.checked_at DESC LIMIT 1
+                ) AS v_details_json,
+                (
+                    SELECT ec.result FROM eligibility_checks ec
+                    WHERE ec.contact_id = ct.id
+                    ORDER BY ec.checked_at DESC LIMIT 1
+                ) AS eligibility_result,
+                (
+                    SELECT ec.jurisdiction FROM eligibility_checks ec
+                    WHERE ec.contact_id = ct.id
+                    ORDER BY ec.checked_at DESC LIMIT 1
+                ) AS jurisdiction,
+                (
+                    SELECT ec.legal_basis FROM eligibility_checks ec
+                    WHERE ec.contact_id = ct.id
+                    ORDER BY ec.checked_at DESC LIMIT 1
+                ) AS legal_basis,
+                (
+                    SELECT ec.reason FROM eligibility_checks ec
+                    WHERE ec.contact_id = ct.id
+                    ORDER BY ec.checked_at DESC LIMIT 1
+                ) AS eligibility_reason,
+                EXISTS (
+                    SELECT 1 FROM suppressions s
+                    WHERE s.email_normalized = LOWER(TRIM(COALESCE(ct.email, '')))
+                ) AS is_suppressed
+             FROM contacts ct
+             JOIN companies co ON co.id = ct.company_id
+             WHERE ct.email IS NOT NULL AND TRIM(ct.email) != ''
+             ORDER BY
+                co.lead_score DESC,
+                CASE ct.seniority
+                    WHEN 'c_level' THEN 0
+                    WHEN 'vp' THEN 1
+                    WHEN 'director' THEN 2
+                    WHEN 'manager' THEN 3
+                    WHEN 'individual' THEN 4
+                    ELSE 5
+                END ASC,
+                ct.updated_at DESC
+             LIMIT ?",
+        )
+        .bind(limit)
+        .fetch_all(self.db.pool())
+        .await
+        .map_err(map_sqlx_err)?;
+
+        let mut out = Vec::with_capacity(rows.len());
+        for r in &rows {
+            let email_status: String = r.get("email_status");
+            let v_details_raw: Option<String> = r.get("v_details_json");
+            let v_details = v_details_raw
+                .as_deref()
+                .and_then(|s| serde_json::from_str::<serde_json::Value>(s).ok());
+            let bounce_risk = v_details
+                .as_ref()
+                .and_then(|d| d["bounce_risk"].as_str().map(str::to_string));
+            let is_role_based = v_details
+                .as_ref()
+                .and_then(|d| d["is_role_based"].as_bool())
+                .unwrap_or_else(|| {
+                    r.get::<Option<String>, _>("job_title")
+                        .map(|t| t.to_ascii_lowercase().contains("generic"))
+                        .unwrap_or(false)
+                });
+            let catch_all = v_details
+                .as_ref()
+                .and_then(|d| d["catch_all"].as_bool())
+                .unwrap_or(false);
+            let is_suppressed = r.get::<i64, _>("is_suppressed") != 0;
+            let eligibility_result: Option<String> = r.get("eligibility_result");
+            let jurisdiction: Option<String> = r.get("jurisdiction");
+            let company_status: String = r.get("company_status");
+
+            let (signal, readiness_label) = if is_suppressed {
+                ("red", "Suppressed — do not send")
+            } else if matches!(email_status.as_str(), "invalid" | "disposable")
+                || bounce_risk.as_deref() == Some("certain_bounce")
+            {
+                ("red", "High bounce / invalid email")
+            } else if company_status == "low_fit" {
+                ("red", "AI marked low buyer fit")
+            } else if email_status == "unverified" {
+                ("yellow", "Auto-verifying in background")
+            } else if email_status == "risky_catch_all" || catch_all {
+                ("yellow", "Catch-all domain — verify cautiously")
+            } else if is_role_based {
+                ("yellow", "Generic role inbox (low reply rate)")
+            } else if email_status == "verified"
+                && eligibility_result.as_deref() == Some("eligible")
+            {
+                ("green", "Ready — verified & consent on file")
+            } else if email_status == "verified"
+                && eligibility_result.as_deref() == Some("review_required")
+                && jurisdiction.as_deref() == Some("US_CAN_SPAM")
+            {
+                ("green", "Ready — US CAN-SPAM B2B (opt-out required)")
+            } else if eligibility_result.as_deref() == Some("blocked") {
+                ("yellow", "Verified email — legal basis needed")
+            } else {
+                ("yellow", "Checking legal eligibility")
+            };
+
+            out.push(CuratedLead {
+                contact_id: r.get("contact_id"),
+                company_id: r.get("company_id"),
+                company_name: r.get("company_name"),
+                company_domain: r.get("company_domain"),
+                company_score: r.get("company_score"),
+                company_status,
+                industry: r.get("industry"),
+                city: r.get("city"),
+                country: r.get("country"),
+                employee_range: r.get("employee_range"),
+                collection_source: r.get("collection_source"),
+                pain_point: r.get("pain_point"),
+                pitch_summary: r.get("pitch_summary"),
+                full_name: r.get("full_name"),
+                job_title: r.get("job_title"),
+                seniority: r.get("seniority"),
+                email: r.get("email"),
+                phone: r.get("phone"),
+                linkedin_url: r.get("linkedin_url"),
+                email_status,
+                bounce_risk,
+                is_role_based,
+                catch_all,
+                eligibility_result,
+                jurisdiction,
+                legal_basis: r.get("legal_basis"),
+                eligibility_reason: r.get("eligibility_reason"),
+                is_suppressed,
+                signal: signal.to_string(),
+                readiness_label: readiness_label.to_string(),
+            });
+        }
+        Ok(out)
     }
 }
 

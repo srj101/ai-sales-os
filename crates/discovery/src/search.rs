@@ -144,6 +144,101 @@ impl DiscoveryProvider for SerperSearchProvider {
     }
 }
 
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+pub struct DiscoveredDecisionMaker {
+    pub full_name: String,
+    pub job_title: String,
+    pub linkedin_url: String,
+    pub source_snippet: Option<String>,
+}
+
+/// Uses the permitted Serper Google Search JSON API to discover public CEO/Founder/CTO profiles
+/// indexed in search results (reads API metadata only — never scrapes LinkedIn directly).
+pub async fn discover_decision_makers_via_serper(
+    api_key: &str,
+    company_name: &str,
+    domain: Option<&str>,
+    limit: usize,
+) -> DomainResult<Vec<DiscoveredDecisionMaker>> {
+    if api_key.trim().is_empty() || company_name.trim().is_empty() {
+        return Ok(vec![]);
+    }
+    let clean_co = company_name
+        .split(['|', '—', '–', ','])
+        .next()
+        .unwrap_or(company_name)
+        .trim();
+    let domain_hint = domain
+        .map(|d| format!(" OR \"{d}\""))
+        .unwrap_or_default();
+    let query = format!(
+        "(\"{clean_co}\"{domain_hint}) (CEO OR Founder OR \"Co-Founder\" OR CTO OR \"Managing Director\" OR Owner) site:linkedin.com/in"
+    );
+    let client = reqwest::Client::builder()
+        .timeout(std::time::Duration::from_secs(12))
+        .build()
+        .map_err(|e| DomainError::Provider(format!("http client error: {e}")))?;
+    let resp = client
+        .post("https://google.serper.dev/search")
+        .header("X-API-KEY", api_key.trim())
+        .json(&serde_json::json!({ "q": query, "num": limit.clamp(1, 8) }))
+        .send()
+        .await
+        .map_err(|e| DomainError::Provider(format!("serper people search failed: {e}")))?;
+    if !resp.status().is_success() {
+        return Ok(vec![]);
+    }
+    let body: serde_json::Value = resp
+        .json()
+        .await
+        .map_err(|e| DomainError::Provider(format!("serper people json error: {e}")))?;
+
+    Ok(parse_linkedin_search_results(&body["organic"]))
+}
+
+pub fn parse_linkedin_search_results(items: &serde_json::Value) -> Vec<DiscoveredDecisionMaker> {
+    items
+        .as_array()
+        .cloned()
+        .unwrap_or_default()
+        .into_iter()
+        .filter_map(|item| {
+            let link = item["link"].as_str()?.trim().to_string();
+            if !link.to_ascii_lowercase().contains("linkedin.com/in/") {
+                return None;
+            }
+            let raw_title = item["title"].as_str()?.trim();
+            // Typical LinkedIn SERP title: "Maya Lin - Co-Founder & CEO - Acme | LinkedIn"
+            let without_brand = raw_title
+                .split('|')
+                .next()
+                .unwrap_or(raw_title)
+                .trim();
+            let parts: Vec<&str> = without_brand
+                .split(" - ")
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .collect();
+            let full_name = (*parts.first()?).to_string();
+            let word_count = full_name.split_whitespace().count();
+            if !(2..=3).contains(&word_count) || full_name.len() > 48 {
+                return None;
+            }
+            let job_title = parts
+                .get(1)
+                .map(|s| s.to_string())
+                .unwrap_or_else(|| "Leadership".into());
+            let clean_link = link.split('?').next().unwrap_or(&link).trim_end_matches('/').to_string();
+            Some(DiscoveredDecisionMaker {
+                full_name,
+                job_title,
+                linkedin_url: clean_link,
+                source_snippet: item["snippet"].as_str().map(str::to_string),
+            })
+        })
+        .collect()
+}
+
 fn parse_search_items(
     value: &serde_json::Value,
     source_type: &str,
@@ -182,4 +277,30 @@ fn parse_search_items(
             })
         })
         .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parses_linkedin_decision_makers_from_serper_results() {
+        let organic = serde_json::json!([
+            {
+                "title": "Maya Lin - Co-Founder & CEO - Northstar Labs | LinkedIn",
+                "link": "https://www.linkedin.com/in/maya-lin-demo?trk=123",
+                "snippet": "Building workflow automation."
+            },
+            {
+                "title": "Northstar Labs Company Page | LinkedIn",
+                "link": "https://www.linkedin.com/company/northstar-labs",
+                "snippet": "Company page should be skipped."
+            }
+        ]);
+        let res = parse_linkedin_search_results(&organic);
+        assert_eq!(res.len(), 1);
+        assert_eq!(res[0].full_name, "Maya Lin");
+        assert_eq!(res[0].job_title, "Co-Founder & CEO");
+        assert_eq!(res[0].linkedin_url, "https://www.linkedin.com/in/maya-lin-demo");
+    }
 }

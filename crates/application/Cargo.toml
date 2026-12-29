@@ -27,6 +27,7 @@ infrastructure.workspace = true
 job_engine.workspace = true
 notifications.workspace = true
 opportunity_engine.workspace = true
+reqwest.workspace = true
 security.workspace = true
 sequence_engine.workspace = true
 serde.workspace = true

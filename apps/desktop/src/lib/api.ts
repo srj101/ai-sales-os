@@ -8,6 +8,7 @@ import type {
   Company,
   Contact,
   ContentCheckResult,
+  CuratedLead,
   DashboardSummary,
   Deal,
   DiscoveryMarketStatus,
@@ -22,6 +23,7 @@ import type {
   InboundMessage,
   Job,
   Note,
+  OllamaStatus,
   Opportunity,
   OutboundMessage,
   PipelineMetric,
@@ -166,6 +168,8 @@ export const api = {
   // Contacts & Compliance
   listContacts: (companyId?: string) =>
     call<Contact[]>("list_contacts", { companyId: companyId ?? null, limit: 100 }, []),
+  listCuratedLeads: (limit = 200) =>
+    call<CuratedLead[]>("list_curated_leads", { limit }, []),
   addContact: (payload: {
     companyId: string;
     fullName: string;
@@ -176,7 +180,7 @@ export const api = {
   discoverContactsFromWebsite: (companyId: string) =>
     invoke<Contact[]>("discover_contacts_from_website", { companyId }),
   verifyContactEmail: (contactId: string, email: string) =>
-    invoke("verify_contact_email", { contactId, email }),
+    invoke<{ status: string; details_json?: string | null }>("verify_contact_email", { contactId, email }),
   checkContactEligibility: (contactId: string) =>
     invoke<EligibilityCheck>("check_contact_eligibility", { contactId, campaignId: null }),
   recordConsent: (payload: {
@@ -315,4 +319,17 @@ export const api = {
     enabled: boolean;
   }) => invoke<AiProviderConfig>("save_ai_provider", payload),
   setLocalAiEnabled: (enabled: boolean) => invoke<void>("set_local_ai_enabled", { enabled }),
+  getOllamaStatus: () =>
+    call<OllamaStatus>("get_ollama_status", undefined, {
+      installed: false,
+      binary_path: null,
+      running: false,
+      managed_by_app: false,
+      models: [],
+      auto_start_enabled: false,
+    }),
+  startOllamaNow: () => invoke<OllamaStatus>("start_ollama_now"),
+  stopOllamaNow: () => invoke<OllamaStatus>("stop_ollama_now"),
+  saveDiscoveryApiKey: (sourceType: string, name: string, apiKey: string) =>
+    invoke<DiscoverySource>("save_discovery_api_key", { sourceType, name, apiKey }),
 };
