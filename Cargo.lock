@@ -25,7 +25,7 @@ dependencies = [
 
 [[package]]
 name = "ai-sales-os-desktop"
-version = "0.1.16"
+version = "0.1.17"
 dependencies = [
  "application",
  "domain",
@@ -42,7 +42,7 @@ dependencies = [
 
 [[package]]
 name = "ai_engine"
-version = "0.1.16"
+version = "0.1.17"
 dependencies = [
  "async-trait",
  "domain",
@@ -76,7 +76,7 @@ checksum = "57b212daf2e827b1ccdd778b7eb48ba433e58cb0e4f27b43cd6b7a608425a014"
 
 [[package]]
 name = "analytics"
-version = "0.1.16"
+version = "0.1.17"
 dependencies = [
  "database",
  "domain",
@@ -101,7 +101,7 @@ checksum = "2cb931c189b85683d69a5cfad41d4d418671e1ac413dd209f3f2fc31e3cfd902"
 
 [[package]]
 name = "application"
-version = "0.1.16"
+version = "0.1.17"
 dependencies = [
  "ai_engine",
  "analytics",
@@ -138,7 +138,7 @@ dependencies = [
 
 [[package]]
 name = "asset_manager"
-version = "0.1.16"
+version = "0.1.17"
 dependencies = [
  "database",
  "domain",
@@ -417,7 +417,7 @@ dependencies = [
 
 [[package]]
 name = "campaign_engine"
-version = "0.1.16"
+version = "0.1.17"
 dependencies = [
  "compliance",
  "database",
@@ -579,7 +579,7 @@ dependencies = [
 
 [[package]]
 name = "company_intelligence"
-version = "0.1.16"
+version = "0.1.17"
 dependencies = [
  "ai_engine",
  "crawler",
@@ -595,7 +595,7 @@ dependencies = [
 
 [[package]]
 name = "compliance"
-version = "0.1.16"
+version = "0.1.17"
 dependencies = [
  "database",
  "domain",
@@ -636,7 +636,7 @@ dependencies = [
 
 [[package]]
 name = "contact_intelligence"
-version = "0.1.16"
+version = "0.1.17"
 dependencies = [
  "crawler",
  "database",
@@ -731,7 +731,7 @@ dependencies = [
 
 [[package]]
 name = "crawler"
-version = "0.1.16"
+version = "0.1.17"
 dependencies = [
  "domain",
  "rand 0.8.8",
@@ -771,7 +771,7 @@ dependencies = [
 
 [[package]]
 name = "crm"
-version = "0.1.16"
+version = "0.1.17"
 dependencies = [
  "database",
  "domain",
@@ -975,7 +975,7 @@ checksum = "759826d540d3707afbe81a6bf65c19d99a57c83859d0b79679db04f0513c2a92"
 
 [[package]]
 name = "database"
-version = "0.1.16"
+version = "0.1.17"
 dependencies = [
  "chrono",
  "domain",
@@ -1108,7 +1108,7 @@ dependencies = [
 
 [[package]]
 name = "discovery"
-version = "0.1.16"
+version = "0.1.17"
 dependencies = [
  "async-trait",
  "calamine",
@@ -1186,7 +1186,7 @@ dependencies = [
 
 [[package]]
 name = "domain"
-version = "0.1.16"
+version = "0.1.17"
 dependencies = [
  "async-trait",
  "chrono",
@@ -1202,7 +1202,7 @@ dependencies = [
 
 [[package]]
 name = "domain_health"
-version = "0.1.16"
+version = "0.1.17"
 dependencies = [
  "database",
  "domain",
@@ -1286,7 +1286,7 @@ checksum = "5ac312ad587ffc81c0295a636520aff8b16a5f925c2a9f6a6b2f40453c25b1bc"
 
 [[package]]
 name = "email_engine"
-version = "0.1.16"
+version = "0.1.17"
 dependencies = [
  "async-trait",
  "base64 0.22.1",
@@ -1307,7 +1307,7 @@ dependencies = [
 
 [[package]]
 name = "email_verification"
-version = "0.1.16"
+version = "0.1.17"
 dependencies = [
  "database",
  "domain",
@@ -2328,7 +2328,7 @@ dependencies = [
 
 [[package]]
 name = "inbox_engine"
-version = "0.1.16"
+version = "0.1.17"
 dependencies = [
  "ai_engine",
  "chrono",
@@ -2366,7 +2366,7 @@ dependencies = [
 
 [[package]]
 name = "infrastructure"
-version = "0.1.16"
+version = "0.1.17"
 dependencies = [
  "ai_engine",
  "crawler",
@@ -2477,7 +2477,7 @@ dependencies = [
 
 [[package]]
 name = "job_engine"
-version = "0.1.16"
+version = "0.1.17"
 dependencies = [
  "async-trait",
  "chrono",
@@ -2933,7 +2933,7 @@ dependencies = [
 
 [[package]]
 name = "notifications"
-version = "0.1.16"
+version = "0.1.17"
 dependencies = [
  "domain",
  "serde",
@@ -3228,7 +3228,7 @@ checksum = "9f7c3e4beb33f85d45ae3e3a1792185706c8e16d043238c593331cc7cd313b50"
 
 [[package]]
 name = "opportunity_engine"
-version = "0.1.16"
+version = "0.1.17"
 dependencies = [
  "ai_engine",
  "database",
@@ -4011,7 +4011,7 @@ dependencies = [
 
 [[package]]
 name = "security"
-version = "0.1.16"
+version = "0.1.17"
 dependencies = [
  "domain",
  "keyring",
@@ -4104,7 +4104,7 @@ dependencies = [
 
 [[package]]
 name = "sequence_engine"
-version = "0.1.16"
+version = "0.1.17"
 dependencies = [
  "compliance",
  "database",

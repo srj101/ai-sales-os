@@ -59,3 +59,4 @@ Status legend: `[ ]` todo · `[~]` in progress · `[x]` done · `[!]` blocked
 | ASOS-048 | QA | Block `u003e`/`tempmail.*` leaks & enforce full role prefixes in Curated Ready list (`v0.1.14`) | Clean green list, expanded disposable blocklist | `[x]` | `gh release view v0.1.14` |
 | ASOS-049 | Runtime | Expired-lease reaper, 110s job timeout, orphaned `llama-server` cleanup (`v0.1.15`) | Reclaimed 4.4 GB RAM, 0 stuck jobs | `[x]` | `gh release view v0.1.15` |
 | ASOS-050 | Security/Runtime | Cached macOS Keychain + `spawn_blocking` timeout preventing `SecurityAgent` Tokio deadlock (`v0.1.16`) | Zero blocked Tokio worker threads even during Keychain prompts | `[x]` | `gh release view v0.1.16` |
+| ASOS-051 | P3/AI | Precision LinkedIn snippet relevance filter + Groq `qwen/qwen3.8-27b` default (`v0.1.17`) | Eliminates false-positive LinkedIn matches, blocks intern/retired titles, returns clean non-empty JSON drafts | `[x]` | `gh release view v0.1.17` |

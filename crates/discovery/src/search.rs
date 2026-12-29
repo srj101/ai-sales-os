@@ -193,10 +193,87 @@ pub async fn discover_decision_makers_via_serper(
         .await
         .map_err(|e| DomainError::Provider(format!("serper people json error: {e}")))?;
 
-    Ok(parse_linkedin_search_results(&body["organic"]))
+    Ok(parse_linkedin_search_results(&body["organic"], Some(clean_co), domain))
 }
 
-pub fn parse_linkedin_search_results(items: &serde_json::Value) -> Vec<DiscoveredDecisionMaker> {
+const COMPANY_STOPWORDS: &[&str] = &[
+    "the", "and", "for", "with", "inc", "llc", "ltd", "gmbh", "corp", "corporation",
+    "company", "group", "holdings", "labs", "lab", "tech", "technologies", "technology",
+    "software", "solutions", "services", "service", "studio", "studios", "digital",
+    "global", "agency", "consulting", "systems", "platform", "media", "ventures",
+    "partners", "co", "io", "ai", "hq",
+];
+
+const IRRELEVANT_TITLE_TERMS: &[&str] = &[
+    "student at", "intern at", "former ", "retired", "open to work", "seeking new",
+    "looking for opportunities", "looking for a role",
+];
+
+fn has_word_boundary(haystack: &str, needle: &str) -> bool {
+    haystack
+        .split(|c: char| !c.is_alphanumeric())
+        .any(|tok| tok == needle)
+}
+
+/// Verifies a public LinkedIn search snippet genuinely belongs to the target company
+/// (blocks broad single-word false matches such as matching "Arch" to unrelated companies).
+pub fn matches_company_relevance(
+    title: &str,
+    snippet: &str,
+    link: &str,
+    company_name: Option<&str>,
+    domain: Option<&str>,
+) -> bool {
+    let Some(co_raw) = company_name else {
+        return true;
+    };
+    let haystack = format!("{title} {snippet} {link}").to_ascii_lowercase();
+
+    // Strongest match: exact domain root label (e.g. "archescrow" or "archescrow.com")
+    if let Some(d) = domain {
+        let dl = d.trim().to_ascii_lowercase();
+        let root = dl.split('.').next().unwrap_or("");
+        if dl.len() >= 5 && haystack.contains(&dl) {
+            return true;
+        }
+        if root.len() >= 6 && haystack.contains(root) {
+            return true;
+        }
+    }
+
+    let sig_words: Vec<String> = co_raw
+        .to_ascii_lowercase()
+        .split(|c: char| !c.is_alphanumeric())
+        .filter(|w| w.len() >= 3 && !COMPANY_STOPWORDS.contains(w))
+        .map(str::to_string)
+        .collect();
+
+    if sig_words.is_empty() {
+        let exact = co_raw.trim().to_ascii_lowercase();
+        return exact.len() >= 3 && haystack.contains(&exact);
+    }
+
+    if sig_words.len() == 1 {
+        return has_word_boundary(&haystack, &sig_words[0]);
+    }
+
+    // Multi-word company name: require at least 2 distinct significant words OR exact full name phrase
+    let exact_phrase = sig_words.join(" ");
+    if haystack.contains(&exact_phrase) {
+        return true;
+    }
+    let matched = sig_words
+        .iter()
+        .filter(|w| has_word_boundary(&haystack, w))
+        .count();
+    matched >= 2
+}
+
+pub fn parse_linkedin_search_results(
+    items: &serde_json::Value,
+    company_name: Option<&str>,
+    domain: Option<&str>,
+) -> Vec<DiscoveredDecisionMaker> {
     items
         .as_array()
         .cloned()
@@ -204,10 +281,16 @@ pub fn parse_linkedin_search_results(items: &serde_json::Value) -> Vec<Discovere
         .into_iter()
         .filter_map(|item| {
             let link = item["link"].as_str()?.trim().to_string();
-            if !link.to_ascii_lowercase().contains("linkedin.com/in/") {
+            let link_lc = link.to_ascii_lowercase();
+            if !link_lc.contains("linkedin.com/in/") {
                 return None;
             }
             let raw_title = item["title"].as_str()?.trim();
+            let snippet = item["snippet"].as_str().unwrap_or("");
+            if !matches_company_relevance(raw_title, snippet, &link, company_name, domain) {
+                return None;
+            }
+
             // Typical LinkedIn SERP title: "Maya Lin - Co-Founder & CEO - Acme | LinkedIn"
             let without_brand = raw_title
                 .split('|')
@@ -228,12 +311,20 @@ pub fn parse_linkedin_search_results(items: &serde_json::Value) -> Vec<Discovere
                 .get(1)
                 .map(|s| s.to_string())
                 .unwrap_or_else(|| "Leadership".into());
+            let title_lc = job_title.to_ascii_lowercase();
+            if IRRELEVANT_TITLE_TERMS.iter().any(|bad| title_lc.contains(bad)) {
+                return None;
+            }
             let clean_link = link.split('?').next().unwrap_or(&link).trim_end_matches('/').to_string();
             Some(DiscoveredDecisionMaker {
                 full_name,
                 job_title,
                 linkedin_url: clean_link,
-                source_snippet: item["snippet"].as_str().map(str::to_string),
+                source_snippet: if snippet.is_empty() {
+                    None
+                } else {
+                    Some(snippet.to_string())
+                },
             })
         })
         .collect()
@@ -284,12 +375,22 @@ mod tests {
     use super::*;
 
     #[test]
-    fn parses_linkedin_decision_makers_from_serper_results() {
+    fn parses_linkedin_decision_makers_with_strict_company_relevance() {
         let organic = serde_json::json!([
             {
                 "title": "Maya Lin - Co-Founder & CEO - Northstar Labs | LinkedIn",
                 "link": "https://www.linkedin.com/in/maya-lin-demo?trk=123",
-                "snippet": "Building workflow automation."
+                "snippet": "Building workflow automation at Northstar Labs."
+            },
+            {
+                "title": "Ryan Eisenman - Co-Founder and CEO at Arch Escrow | LinkedIn",
+                "link": "https://www.linkedin.com/in/ryan-eisenman-21811246",
+                "snippet": "Arch Escrow — modern escrow automation."
+            },
+            {
+                "title": "Andy Florance - Founder and CEO of CoStar Group | LinkedIn",
+                "link": "https://www.linkedin.com/in/andy-florance-ceo-costar-group",
+                "snippet": "Leading CoStar Group real estate analytics (false match on word Arch)."
             },
             {
                 "title": "Northstar Labs Company Page | LinkedIn",
@@ -297,10 +398,14 @@ mod tests {
                 "snippet": "Company page should be skipped."
             }
         ]);
-        let res = parse_linkedin_search_results(&organic);
+        let res = parse_linkedin_search_results(&organic, Some("Arch Escrow"), Some("archescrow.com"));
         assert_eq!(res.len(), 1);
-        assert_eq!(res[0].full_name, "Maya Lin");
-        assert_eq!(res[0].job_title, "Co-Founder & CEO");
-        assert_eq!(res[0].linkedin_url, "https://www.linkedin.com/in/maya-lin-demo");
+        assert_eq!(res[0].full_name, "Ryan Eisenman");
+        assert_eq!(res[0].job_title, "Co-Founder and CEO at Arch Escrow");
+        assert_eq!(res[0].linkedin_url, "https://www.linkedin.com/in/ryan-eisenman-21811246");
+
+        let north = parse_linkedin_search_results(&organic, Some("Northstar Labs"), Some("northstarlabs.io"));
+        assert_eq!(north.len(), 1);
+        assert_eq!(north[0].full_name, "Maya Lin");
     }
 }

@@ -569,7 +569,7 @@ const AI_PRESETS = [
     label: "Groq (gsk_...)",
     name: "Groq Cloud",
     baseUrl: "https://api.groq.com/openai/v1",
-    model: "openai/gpt-oss-120b",
+    model: "qwen/qwen3.8-27b",
     isLocal: false,
   },
   {
@@ -613,7 +613,7 @@ export function SettingsView(props: {
   const { health, services, providers, sources, onRefresh, onNotify } = props;
   const [name, setName] = useState("Groq Cloud");
   const [baseUrl, setBaseUrl] = useState("https://api.groq.com/openai/v1");
-  const [model, setModel] = useState("openai/gpt-oss-120b");
+  const [model, setModel] = useState("qwen/qwen3.8-27b");
   const [apiKey, setApiKey] = useState("");
   const [isLocal, setIsLocal] = useState(false);
 

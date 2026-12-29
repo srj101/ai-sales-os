@@ -190,7 +190,7 @@ async fn build_enrichment_config(
             let model = p
                 .default_model
                 .clone()
-                .unwrap_or_else(|| "openai/gpt-oss-120b".into());
+                .unwrap_or_else(|| "qwen/qwen3.8-27b".into());
             cloud_llm = Some((p.name, base_url, key, model));
             break;
         }
@@ -2546,7 +2546,7 @@ impl AppServices {
             None
         };
         let base_url = p.base_url.unwrap_or_else(|| "https://api.openai.com/v1".into());
-        let model = p.default_model.unwrap_or_else(|| "openai/gpt-oss-120b".into());
+        let model = p.default_model.unwrap_or_else(|| "qwen/qwen3.8-27b".into());
         let client = ai_engine::OpenAiCompatibleProvider::new(&p.name, base_url, api_key, &model);
         let resp = tokio::time::timeout(
             Duration::from_secs(15),
