@@ -255,6 +255,22 @@ impl JobRepo {
         Ok(res.rows_affected())
     }
 
+    /// Runtime reaper: re-queues ONLY `running` jobs whose lease has expired (leaves `paused` untouched).
+    pub async fn recover_expired_leases(&self) -> DomainResult<u64> {
+        let now = now_iso();
+        let res = sqlx::query(
+            "UPDATE jobs
+             SET status = 'queued', lease_until = NULL, scheduled_at = ?
+             WHERE status = 'running' AND (lease_until IS NULL OR lease_until <= ?)",
+        )
+        .bind(&now)
+        .bind(&now)
+        .execute(self.db.pool())
+        .await
+        .map_err(map_sqlx_err)?;
+        Ok(res.rows_affected())
+    }
+
     pub async fn retry_manual(&self, id: &str) -> DomainResult<()> {
         let now = now_iso();
         sqlx::query(

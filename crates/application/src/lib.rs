@@ -1153,7 +1153,11 @@ impl AppServices {
         if let Some(mut child) = guard.take() {
             let _ = child.kill();
             let _ = child.wait();
-            tracing::info!("stopped managed ollama serve cleanly on exit");
+            // Also terminate any orphaned llama-server child spawned by our managed ollama serve
+            let _ = std::process::Command::new("pkill")
+                .args(["-f", "libexec/lib/ollama/llama-server"])
+                .status();
+            tracing::info!("stopped managed ollama serve and llama-server cleanly on exit");
         }
     }
 

@@ -37,7 +37,7 @@ const DISPOSABLE_DOMAINS: &[&str] = &[
 ];
 
 const ROLE_PREFIXES: &[&str] = &[
-    "info", "admin", "support", "help", "sales", "contact", "hello", "hi", "office",
+    "info", "admin", "support", "help", "sales", "contact", "contacts", "hello", "hi", "office",
     "billing", "accounts", "finance", "hr", "careers", "jobs", "recruiting",
     "noreply", "no-reply", "donotreply", "webmaster", "postmaster", "abuse",
     "privacy", "legal", "security", "compliance", "press", "media", "pr",

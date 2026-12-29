@@ -105,6 +105,7 @@ impl JobSupervisor {
         let semaphore = Arc::new(Semaphore::new(max_concurrent));
 
         let handle = tokio::spawn(async move {
+            let mut ticks: u64 = 0;
             loop {
                 tokio::select! {
                     _ = cancel.cancelled() => {
@@ -112,6 +113,16 @@ impl JobSupervisor {
                         break;
                     }
                     _ = tokio::time::sleep(Duration::from_millis(750)) => {}
+                }
+
+                // Periodically recover any running jobs whose leases expired (e.g. hung network/AI call)
+                ticks = ticks.wrapping_add(1);
+                if ticks.is_multiple_of(40) {
+                    if let Ok(reaped) = repo.recover_expired_leases().await {
+                        if reaped > 0 {
+                            tracing::warn!(reaped, "re-queued jobs with expired leases");
+                        }
+                    }
                 }
 
                 if global_paused.load(Ordering::SeqCst) {
@@ -149,7 +160,20 @@ impl JobSupervisor {
                                 return;
                             }
                             let result = match handlers_c.get(&job.job_type) {
-                                Some(h) => h.execute(&job).await,
+                                Some(h) => {
+                                    match tokio::time::timeout(
+                                        Duration::from_secs(110),
+                                        h.execute(&job),
+                                    )
+                                    .await
+                                    {
+                                        Ok(r) => r,
+                                        Err(_) => Err(domain::DomainError::Provider(format!(
+                                            "job '{}' timed out after 110s",
+                                            job.job_type
+                                        ))),
+                                    }
+                                }
                                 None => Err(domain::DomainError::Validation(format!(
                                     "no handler registered for job_type '{}'",
                                     job.job_type

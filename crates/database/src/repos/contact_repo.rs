@@ -275,7 +275,7 @@ impl ContactRepo {
             let base_local = local_lc.split(['+', '-']).next().unwrap_or(&local_lc);
             let is_known_role_prefix = matches!(
                 base_local,
-                "info" | "contact" | "hello" | "hi" | "hey" | "office" | "admin"
+                "info" | "contact" | "contacts" | "hello" | "hi" | "hey" | "office" | "admin"
                 | "support" | "help" | "sales" | "enquiries" | "enquiry" | "inquiries"
                 | "inquiry" | "team" | "careers" | "jobs" | "hr" | "recruiting"
                 | "billing" | "accounts" | "finance" | "press" | "media" | "pr"
