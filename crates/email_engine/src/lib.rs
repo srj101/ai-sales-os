@@ -1,3 +1,11 @@
+pub mod composer;
+pub mod gmail;
+pub mod smtp;
+
+pub use composer::*;
+pub use gmail::*;
+pub use smtp::*;
+
 use async_trait::async_trait;
 use compliance::ComplianceService;
 use database::{ContactRepo, Database, EmailRepo};

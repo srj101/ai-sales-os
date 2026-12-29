@@ -52,9 +52,13 @@ pub struct SystemHealth {
     pub wal_mode: bool,
     pub app_data_dir: String,
     pub memory_budget_gb: f64,
+    pub memory_used_mb: Option<u64>,
+    pub memory_total_mb: Option<u64>,
+    pub memory_pressure: String,
     pub workers_running: bool,
     pub global_paused: bool,
     pub sending_paused: bool,
     pub local_ai_enabled: bool,
+    pub playwright_available: bool,
     pub uptime_seconds: u64,
 }
