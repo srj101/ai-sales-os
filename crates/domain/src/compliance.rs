@@ -110,3 +110,21 @@ pub struct EligibilityCheck {
     pub reason: Option<String>,
     pub checked_at: String,
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parses_full_names_city_prefixes_and_parens() {
+        assert_eq!(Jurisdiction::from_country(Some("Fremont, US")), Jurisdiction::UsCanSpam);
+        assert_eq!(Jurisdiction::from_country(Some("Austin, USA")), Jurisdiction::UsCanSpam);
+        assert_eq!(Jurisdiction::from_country(Some("Sora (FR)")), Jurisdiction::EuGdpr);
+        assert_eq!(Jurisdiction::from_country(Some("Finland")), Jurisdiction::EuGdpr);
+        assert_eq!(Jurisdiction::from_country(Some("Sweden")), Jurisdiction::EuGdpr);
+        assert_eq!(Jurisdiction::from_country(Some("Spain")), Jurisdiction::EuGdpr);
+        assert_eq!(Jurisdiction::from_country(Some("Canada")), Jurisdiction::CanadaCasl);
+        assert_eq!(Jurisdiction::from_country(Some("United Kingdom")), Jurisdiction::UkPecrGdpr);
+        assert_eq!(Jurisdiction::from_country(Some("CH")), Jurisdiction::Other);
+    }
+}

@@ -18,27 +18,33 @@ export function OverviewView(props: {
   health: SystemHealth | null;
   jobs: Job[];
   activity: ActivityFeedItem[];
+  onNavigate?: (key: "companies" | "opportunities" | "campaigns" | "inbox" | "meetings" | "accounts" | "contacts") => void;
   onRefresh: () => Promise<void>;
   onNotify: (msg: string) => void;
 }) {
-  const { summary, workers, health, jobs, activity, onRefresh, onNotify } = props;
+  const { summary, workers, health, jobs, activity, onNavigate, onRefresh, onNotify } = props;
 
-  const stats = [
-    { label: "New leads", value: summary?.new_leads ?? 0 },
-    { label: "Companies researched", value: summary?.companies_researched ?? 0 },
-    { label: "Qualified opportunities", value: summary?.qualified_opportunities ?? 0 },
-    { label: "Pending approvals", value: summary?.pending_approvals ?? 0 },
-    { label: "Emails sent", value: summary?.emails_sent ?? 0 },
-    { label: "Replies received", value: summary?.replies_received ?? 0 },
-    { label: "Positive replies", value: summary?.positive_replies ?? 0 },
-    { label: "Meetings booked", value: summary?.meetings_booked ?? 0 },
-    { label: "Active campaigns", value: summary?.active_campaigns ?? 0 },
+  const stats: {
+    label: string;
+    value: string | number;
+    target?: "companies" | "opportunities" | "campaigns" | "inbox" | "meetings" | "accounts" | "contacts";
+  }[] = [
+    { label: "New leads", value: summary?.new_leads ?? 0, target: "companies" },
+    { label: "Companies researched", value: summary?.companies_researched ?? 0, target: "companies" },
+    { label: "Qualified opportunities", value: summary?.qualified_opportunities ?? 0, target: "opportunities" },
+    { label: "Pending approvals", value: summary?.pending_approvals ?? 0, target: "campaigns" },
+    { label: "Emails sent", value: summary?.emails_sent ?? 0, target: "campaigns" },
+    { label: "Replies received", value: summary?.replies_received ?? 0, target: "inbox" },
+    { label: "Positive replies", value: summary?.positive_replies ?? 0, target: "inbox" },
+    { label: "Meetings booked", value: summary?.meetings_booked ?? 0, target: "meetings" },
+    { label: "Active campaigns", value: summary?.active_campaigns ?? 0, target: "campaigns" },
     { label: "Failed jobs", value: summary?.failed_jobs ?? 0 },
     {
       label: "Mailboxes ready",
       value: `${summary?.email_accounts_ready ?? 0}/${summary?.email_accounts_total ?? 0}`,
+      target: "accounts",
     },
-    { label: "Suppressed contacts", value: summary?.suppressed_contacts ?? 0 },
+    { label: "Suppressed contacts", value: summary?.suppressed_contacts ?? 0, target: "contacts" },
   ];
 
   const pressureTone =
@@ -52,12 +58,18 @@ export function OverviewView(props: {
     <div className="space-y-5">
       <div className="grid grid-cols-2 gap-3 lg:grid-cols-4">
         {stats.map((s) => (
-          <div key={s.label} className="rounded-lg border border-hairline bg-surface p-3.5">
+          <button
+            key={s.label}
+            onClick={() => s.target && onNavigate?.(s.target)}
+            className={`rounded-lg border border-hairline bg-surface p-3.5 text-left ${
+              s.target ? "hover:border-accent" : "cursor-default"
+            }`}
+          >
             <div className="text-[11px] font-medium text-muted">{s.label}</div>
             <div className="mt-1 font-mono text-2xl font-semibold tracking-tight tabular-nums">
               {s.value}
             </div>
-          </div>
+          </button>
         ))}
       </div>
 

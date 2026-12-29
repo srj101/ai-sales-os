@@ -348,6 +348,8 @@ export const api = {
     isLocal: boolean;
     enabled: boolean;
   }) => invoke<AiProviderConfig>("save_ai_provider", payload),
+  testAiProvider: (id: string) => invoke<string>("test_ai_provider", { id }),
+  deleteAiProvider: (id: string) => invoke<void>("delete_ai_provider", { id }),
   setLocalAiEnabled: (enabled: boolean) => invoke<void>("set_local_ai_enabled", { enabled }),
   getOllamaStatus: () =>
     call<OllamaStatus>("get_ollama_status", undefined, {

@@ -451,6 +451,7 @@ export function AssetsView(props: {
   const { assets, onRefresh, onNotify } = props;
   const [name, setName] = useState("");
   const [url, setUrl] = useState("");
+  const [filePath, setFilePath] = useState("");
   return (
     <div className="space-y-4">
       <div className="flex flex-wrap gap-2 rounded-lg border border-hairline bg-surface p-4 text-xs">
@@ -468,6 +469,31 @@ export function AssetsView(props: {
           className="rounded bg-accent px-3 py-1.5 font-medium text-white"
         >
           Add video link
+        </button>
+      </div>
+      <div className="flex flex-wrap gap-2 rounded-lg border border-hairline bg-surface p-4 text-xs">
+        <input
+          value={filePath}
+          onChange={(e) => setFilePath(e.target.value)}
+          placeholder="/path/to/deck.pdf (imports safely with size/type validation)"
+          className="flex-1 rounded border border-hairline bg-canvas px-2.5 py-1.5 font-mono text-[11px]"
+        />
+        <button
+          onClick={async () => {
+            if (!filePath.trim()) return;
+            try {
+              await api.importAssetFile(filePath.trim(), name.trim() || undefined);
+              setFilePath("");
+              setName("");
+              onNotify("Imported attachment into local Asset Library.");
+              await onRefresh();
+            } catch (err) {
+              onNotify(`Import failed: ${String(err)}`);
+            }
+          }}
+          className="rounded border border-hairline bg-canvas px-3 py-1.5 font-medium hover:border-accent"
+        >
+          Import local file
         </button>
       </div>
       <div className="grid grid-cols-1 gap-3 md:grid-cols-2 lg:grid-cols-3">
@@ -543,7 +569,7 @@ const AI_PRESETS = [
     label: "Groq (gsk_...)",
     name: "Groq Cloud",
     baseUrl: "https://api.groq.com/openai/v1",
-    model: "llama-3.3-70b-versatile",
+    model: "openai/gpt-oss-120b",
     isLocal: false,
   },
   {
@@ -587,7 +613,7 @@ export function SettingsView(props: {
   const { health, services, providers, sources, onRefresh, onNotify } = props;
   const [name, setName] = useState("Groq Cloud");
   const [baseUrl, setBaseUrl] = useState("https://api.groq.com/openai/v1");
-  const [model, setModel] = useState("llama-3.3-70b-versatile");
+  const [model, setModel] = useState("openai/gpt-oss-120b");
   const [apiKey, setApiKey] = useState("");
   const [isLocal, setIsLocal] = useState(false);
 
@@ -899,11 +925,38 @@ export function SettingsView(props: {
         {providers.length > 0 && (
           <div className="mt-3 space-y-1.5 font-mono text-[11px]">
             {providers.map((p) => (
-              <div key={p.id} className="flex justify-between rounded border border-hairline bg-canvas px-2.5 py-1.5">
-                <span>{p.name} · {p.default_model}</span>
-                <span className={p.keychain_reference ? "text-teal-800" : "text-muted"}>
-                  {p.is_local ? "local" : p.keychain_reference ? "cloud · key saved" : "cloud · no key"}
+              <div key={p.id} className="flex flex-wrap items-center justify-between gap-2 rounded border border-hairline bg-canvas px-2.5 py-1.5">
+                <span>
+                  {p.name} · {p.default_model}{" "}
+                  <span className={p.keychain_reference ? "text-teal-800" : "text-muted"}>
+                    ({p.is_local ? "local" : p.keychain_reference ? "key saved" : "no key"})
+                  </span>
                 </span>
+                <div className="inline-flex gap-1.5">
+                  <button
+                    onClick={async () => {
+                      try {
+                        const msg = await api.testAiProvider(p.id);
+                        onNotify(msg);
+                      } catch (err) {
+                        onNotify(`AI test failed: ${String(err)}`);
+                      }
+                    }}
+                    className="rounded border border-hairline bg-surface px-2 py-0.5 text-[10px] hover:border-accent"
+                  >
+                    Test
+                  </button>
+                  <button
+                    onClick={async () => {
+                      await api.deleteAiProvider(p.id);
+                      onNotify(`Deleted provider "${p.name}".`);
+                      await onRefresh();
+                    }}
+                    className="rounded border border-hairline bg-surface px-2 py-0.5 text-red-700 hover:bg-red-50"
+                  >
+                    <Trash2 size={11} />
+                  </button>
+                </div>
               </div>
             ))}
           </div>

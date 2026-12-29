@@ -143,9 +143,19 @@ async fn synthesize_with_cloud_llm(
         }),
     )
     .await
+    .map_err(|_| {
+        tracing::warn!(provider = provider_name, model = model, "cloud llm synthesis timed out");
+    })
     .ok()?
+    .map_err(|e| {
+        tracing::warn!(provider = provider_name, model = model, error = %e, "cloud llm synthesis failed");
+    })
     .ok()?;
-    extract_json_dossier(&resp.content)
+    let parsed = extract_json_dossier(&resp.content);
+    if parsed.is_none() {
+        tracing::warn!(provider = provider_name, model = model, "cloud llm returned non-JSON dossier");
+    }
+    parsed
 }
 
 async fn synthesize_with_ollama(model: &str, prompt: &str) -> Option<BuyerDossier> {

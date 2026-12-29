@@ -189,6 +189,15 @@ impl AgencyRepo {
         Ok(())
     }
 
+    pub async fn delete_ai_provider(&self, id: &str) -> DomainResult<()> {
+        sqlx::query("DELETE FROM ai_provider_configs WHERE id = ?")
+            .bind(id)
+            .execute(self.db.pool())
+            .await
+            .map_err(map_sqlx_err)?;
+        Ok(())
+    }
+
     pub async fn set_setting(&self, key: &str, value: serde_json::Value) -> DomainResult<()> {
         sqlx::query(
             "INSERT INTO app_settings (key, value_json, updated_at) VALUES (?, ?, ?)

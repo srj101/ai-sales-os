@@ -2475,6 +2475,41 @@ impl AppServices {
             .await
     }
 
+    pub async fn delete_ai_provider(&self, id: &str) -> DomainResult<()> {
+        self.agency_repo.delete_ai_provider(id).await
+    }
+
+    pub async fn test_ai_provider(&self, id: &str) -> DomainResult<String> {
+        use domain::{LlmProvider, LlmRequest};
+        let providers = self.agency_repo.list_ai_providers().await?;
+        let p = providers
+            .into_iter()
+            .find(|x| x.id == id)
+            .ok_or_else(|| DomainError::NotFound { entity: "ai_provider".into(), id: id.into() })?;
+        let api_key = if let Some(ref kc) = p.keychain_reference {
+            self.secrets.get_secret(kc)?
+        } else {
+            None
+        };
+        let base_url = p.base_url.unwrap_or_else(|| "https://api.openai.com/v1".into());
+        let model = p.default_model.unwrap_or_else(|| "openai/gpt-oss-120b".into());
+        let client = ai_engine::OpenAiCompatibleProvider::new(&p.name, base_url, api_key, &model);
+        let resp = tokio::time::timeout(
+            Duration::from_secs(15),
+            client.generate(LlmRequest {
+                system_prompt: "Reply briefly.".into(),
+                user_prompt: "Respond with OK".into(),
+                model: Some(model.clone()),
+                temperature: Some(0.0),
+                max_tokens: Some(16),
+                expect_json: false,
+            }),
+        )
+        .await
+        .map_err(|_| DomainError::Provider("AI provider test timed out after 15s".into()))??;
+        Ok(format!("{} ({}) OK: {}", p.name, resp.model, resp.content.trim()))
+    }
+
     // --- Jobs & Analytics ---
 
     pub async fn list_jobs(&self, limit: i64) -> DomainResult<Vec<Job>> {

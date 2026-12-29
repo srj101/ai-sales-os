@@ -137,6 +137,8 @@ pub fn run() {
             commands::system::get_system_health,
             commands::system::list_ai_providers,
             commands::system::save_ai_provider,
+            commands::system::test_ai_provider,
+            commands::system::delete_ai_provider,
             commands::system::set_local_ai_enabled,
             commands::system::get_ollama_status,
             commands::system::start_ollama_now,

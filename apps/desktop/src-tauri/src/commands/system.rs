@@ -44,6 +44,24 @@ pub async fn set_local_ai_enabled(
 }
 
 #[tauri::command]
+pub async fn test_ai_provider(id: String, state: State<'_, AppState>) -> Result<String, String> {
+    state
+        .services
+        .test_ai_provider(&id)
+        .await
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub async fn delete_ai_provider(id: String, state: State<'_, AppState>) -> Result<(), String> {
+    state
+        .services
+        .delete_ai_provider(&id)
+        .await
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
 pub async fn get_ollama_status(
     state: State<'_, AppState>,
 ) -> Result<application::OllamaStatus, String> {

@@ -444,6 +444,7 @@ export default function App() {
               health={health}
               jobs={jobs}
               activity={activity}
+              onNavigate={(key) => setActive(key)}
               onRefresh={refresh}
               onNotify={setNotice}
             />
