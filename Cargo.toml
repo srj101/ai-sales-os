@@ -1,0 +1,104 @@
+[workspace]
+resolver = "2"
+members = [
+    "crates/domain",
+    "crates/security",
+    "crates/database",
+    "crates/notifications",
+    "crates/job_engine",
+    "crates/compliance",
+    "crates/discovery",
+    "crates/crawler",
+    "crates/ai_engine",
+    "crates/company_intelligence",
+    "crates/opportunity_engine",
+    "crates/contact_intelligence",
+    "crates/email_verification",
+    "crates/domain_health",
+    "crates/email_engine",
+    "crates/campaign_engine",
+    "crates/sequence_engine",
+    "crates/inbox_engine",
+    "crates/crm",
+    "crates/asset_manager",
+    "crates/analytics",
+    "crates/infrastructure",
+    "crates/application",
+    "apps/desktop/src-tauri",
+]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2021"
+license = "LicenseRef-Proprietary"
+authors = ["srj101"]
+rust-version = "1.82"
+
+[workspace.dependencies]
+# Async runtime & utilities
+tokio = { version = "1", features = ["full"] }
+tokio-util = "0.7"
+futures = "0.3"
+async-trait = "0.1"
+
+# Serialization & validation
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+toml = "0.8"
+validator = { version = "0.19", features = ["derive"] }
+csv = "1"
+
+# Time, IDs, hashing, errors
+chrono = { version = "0.4", features = ["serde"] }
+uuid = { version = "1", features = ["v4", "serde"] }
+sha2 = "0.10"
+hex = "0.4"
+thiserror = "2"
+anyhow = "1"
+rand = "0.8"
+regex = "1"
+mime_guess = "2"
+url = "2"
+directories = "6"
+
+# Logging
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter", "fmt"] }
+
+# Database
+sqlx = { version = "0.8", default-features = false, features = ["runtime-tokio", "sqlite", "migrate", "macros", "chrono", "uuid", "json"] }
+
+# HTTP, HTML, Email, DNS, Security
+reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls"] }
+scraper = "0.22"
+lettre = { version = "0.11", default-features = false, features = ["tokio1", "tokio1-rustls-tls", "smtp-transport", "builder"] }
+hickory-resolver = "0.24"
+keyring = { version = "3", features = ["apple-native"] }
+
+# Testing
+tempfile = "3"
+
+# Internal crates
+domain = { path = "crates/domain" }
+security = { path = "crates/security" }
+database = { path = "crates/database" }
+notifications = { path = "crates/notifications" }
+job_engine = { path = "crates/job_engine" }
+compliance = { path = "crates/compliance" }
+discovery = { path = "crates/discovery" }
+crawler = { path = "crates/crawler" }
+ai_engine = { path = "crates/ai_engine" }
+company_intelligence = { path = "crates/company_intelligence" }
+opportunity_engine = { path = "crates/opportunity_engine" }
+contact_intelligence = { path = "crates/contact_intelligence" }
+email_verification = { path = "crates/email_verification" }
+domain_health = { path = "crates/domain_health" }
+email_engine = { path = "crates/email_engine" }
+campaign_engine = { path = "crates/campaign_engine" }
+sequence_engine = { path = "crates/sequence_engine" }
+inbox_engine = { path = "crates/inbox_engine" }
+crm = { path = "crates/crm" }
+asset_manager = { path = "crates/asset_manager" }
+analytics = { path = "crates/analytics" }
+infrastructure = { path = "crates/infrastructure" }
+application = { path = "crates/application" }
