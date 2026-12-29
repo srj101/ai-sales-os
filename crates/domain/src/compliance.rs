@@ -19,8 +19,21 @@ impl Jurisdiction {
             Some("ca" | "canada") => Self::CanadaCasl,
             Some("au" | "australia") => Self::AustraliaSpamAct,
             Some(
-                "de" | "fr" | "nl" | "es" | "it" | "se" | "no" | "dk" | "fi" | "ie" | "pl" | "pt"
-                | "at" | "be" | "eu",
+                "de" | "germany" | "deutschland"
+                | "fr" | "france"
+                | "nl" | "netherlands"
+                | "es" | "spain" | "españa"
+                | "it" | "italy" | "italia"
+                | "se" | "sweden"
+                | "no" | "norway"
+                | "dk" | "denmark"
+                | "fi" | "finland"
+                | "ie" | "ireland"
+                | "pl" | "poland"
+                | "pt" | "portugal"
+                | "at" | "austria" | "österreich"
+                | "be" | "belgium"
+                | "eu" | "cz" | "czechia" | "gr" | "greece" | "hu" | "hungary" | "ro" | "romania",
             ) => Self::EuGdpr,
             _ => Self::Other,
         }

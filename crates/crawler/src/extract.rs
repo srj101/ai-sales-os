@@ -18,6 +18,9 @@ const JUNK_EMAIL_PARTS: &[&str] = &[
     "example.com", "example.org", "sentry.io", "wixpress.com", "w3.org",
     "schema.org", "googleapis.com", ".png", ".jpg", ".jpeg", ".svg", ".webp",
     ".gif", ".css", ".js", "noreply@", "no-reply@", "donotreply@",
+    "your@email.com", "@email.com", "@domain.com", "@company.com", "@website.com",
+    "name@domain", "email@email", "you@your", "test@test", "user@domain",
+    "john@doe", "jane@doe", ".int",
 ];
 
 const GENERIC_EMAIL_PREFIXES: &[&str] = &[

@@ -46,6 +46,12 @@ const SPAM_KEYWORDS: &[&str] = &[
     "botschaft",
     "ministry of",
     "coworking",
+    "the 10 best",
+    "top 10 ",
+    "top 20 ",
+    "best software development companies",
+    "best web development companies",
+    "best ai companies",
 ];
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -80,6 +86,7 @@ fn is_platform_or_junk_domain(domain: &str) -> bool {
         || domain.ends_with(".edu")
         || domain.contains(".edu.")
         || domain.ends_with(".mil")
+        || domain.ends_with(".int")
         || domain.contains(".ac.")
     {
         return true;

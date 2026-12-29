@@ -303,7 +303,7 @@ impl ContactRepo {
                 ("green", "Ready — verified & consent on file")
             } else if email_status == "verified"
                 && eligibility_result.as_deref() == Some("review_required")
-                && jurisdiction.as_deref() == Some("US_CAN_SPAM")
+                && jurisdiction.as_deref().map(|j| j.eq_ignore_ascii_case("us_can_spam")).unwrap_or(false)
             {
                 ("green", "Ready — US CAN-SPAM B2B (opt-out required)")
             } else if eligibility_result.as_deref() == Some("blocked") {
