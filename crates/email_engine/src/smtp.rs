@@ -6,6 +6,23 @@ use lettre::transport::smtp::client::{Tls, TlsParameters};
 use lettre::{AsyncSmtpTransport, AsyncTransport, Message, Tokio1Executor};
 use std::time::Duration;
 
+#[derive(Clone)]
+struct ListUnsubscribeHeader(String);
+
+impl lettre::message::header::Header for ListUnsubscribeHeader {
+    fn name() -> lettre::message::header::HeaderName {
+        lettre::message::header::HeaderName::new_from_ascii_str("List-Unsubscribe")
+    }
+
+    fn parse(s: &str) -> Result<Self, Box<dyn std::error::Error + Send + Sync>> {
+        Ok(Self(s.to_string()))
+    }
+
+    fn display(&self) -> lettre::message::header::HeaderValue {
+        lettre::message::header::HeaderValue::new(Self::name(), self.0.clone())
+    }
+}
+
 #[derive(Debug, Clone)]
 pub struct SmtpConfig {
     pub host: String,
@@ -56,6 +73,12 @@ pub fn build_mime_message(payload: &OutboundEmailPayload) -> DomainResult<Messag
     if let Some(ref mid) = payload.message_id_header {
         builder = builder.message_id(Some(mid.clone()));
     }
+    // Add RFC 2369 List-Unsubscribe header so Gmail / Apple Mail / Outlook show native Unsubscribe
+    let unsub_header = format!(
+        "<mailto:{}?subject=Unsubscribe>",
+        payload.from_email.trim()
+    );
+    builder = builder.header(ListUnsubscribeHeader(unsub_header));
 
     let msg = if let Some(ref html) = payload.html_body {
         builder.multipart(

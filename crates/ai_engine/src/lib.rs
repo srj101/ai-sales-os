@@ -124,7 +124,19 @@ impl LlmProvider for OpenAiCompatibleProvider {
 /// Deterministic reply classifier usable offline without loading a local LLM.
 pub fn classify_reply_heuristic(subject: &str, body: &str) -> (domain::ReplyCategory, f64) {
     let text = format!("{} {}", subject, body).to_ascii_lowercase();
-    if text.contains("unsubscribe") || text.contains("remove me") || text.contains("stop emailing") {
+    if text.contains("unsubscribe")
+        || text.contains("opt out")
+        || text.contains("opt-out")
+        || text.contains("remove me")
+        || text.contains("take me off")
+        || text.contains("stop emailing")
+        || text.contains("do not contact")
+        || text.contains("don't contact")
+        || text.contains("do not email")
+        || text.contains("don't email")
+        || text.trim() == "stop"
+        || body.trim().eq_ignore_ascii_case("stop")
+    {
         (domain::ReplyCategory::Unsubscribe, 0.95)
     } else if text.contains("undeliverable") || text.contains("delivery status notification") || text.contains("mailbox full") || text.contains("address not found") {
         (domain::ReplyCategory::Bounce, 0.92)

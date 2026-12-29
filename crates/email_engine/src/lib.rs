@@ -156,13 +156,18 @@ impl EmailService {
             })
             .await?;
 
+        let (safe_text, safe_html) = composer::ensure_opt_out_footer(
+            msg.text_body.as_deref().unwrap_or(""),
+            msg.html_body.as_deref(),
+            &account.email_address,
+        );
         let payload = OutboundEmailPayload {
             from_email: account.email_address,
             to_email: contact.email.unwrap_or_default(),
             reply_to: None,
             subject: msg.subject.unwrap_or_default(),
-            text_body: msg.text_body.unwrap_or_default(),
-            html_body: msg.html_body,
+            text_body: safe_text,
+            html_body: safe_html,
             message_id_header: None,
         };
 

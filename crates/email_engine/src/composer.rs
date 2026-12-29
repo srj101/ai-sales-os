@@ -95,6 +95,56 @@ pub fn check_email_content(subject: &str, text_body: &str, html_body: Option<&st
     }
 }
 
+/// Guarantees every outbound marketing email carries a clean, polite opt-out footer
+/// (both plain text and styled HTML with a one-click `mailto:` unsubscribe link).
+/// Idempotent: does nothing if opt-out wording is already present.
+pub fn ensure_opt_out_footer(
+    text_body: &str,
+    html_body: Option<&str>,
+    sender_email: &str,
+) -> (String, Option<String>) {
+    let lower_text = text_body.to_ascii_lowercase();
+    let lower_html = html_body.unwrap_or("").to_ascii_lowercase();
+    let has_text_opt_out = lower_text.contains("unsubscribe")
+        || lower_text.contains("opt out")
+        || lower_text.contains("opt-out")
+        || lower_text.contains("reply \"stop\"")
+        || lower_text.contains("reply stop");
+    let has_html_opt_out = lower_html.contains("unsubscribe")
+        || lower_html.contains("opt out")
+        || lower_html.contains("opt-out")
+        || lower_html.contains("reply \"stop\"")
+        || lower_html.contains("reply stop");
+
+    let next_text = if has_text_opt_out {
+        text_body.to_string()
+    } else {
+        format!(
+            "{}\n\n---\nNot interested? Reply \"unsubscribe\" or \"stop\" anytime and I won't email you again.",
+            text_body.trim_end()
+        )
+    };
+
+    let next_html = html_body.map(|html| {
+        if has_html_opt_out {
+            html.to_string()
+        } else {
+            let safe_sender = sender_email
+                .trim()
+                .replace('&', "&amp;")
+                .replace('<', "&lt;")
+                .replace('>', "&gt;")
+                .replace('"', "&quot;");
+            format!(
+                "{}\n<div style=\"margin-top:24px;padding-top:12px;border-top:1px solid #E3E7EC;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',sans-serif;font-size:11px;line-height:1.5;color:#5C6470;\">Not interested? Reply &ldquo;stop&rdquo; or <a href=\"mailto:{safe_sender}?subject=Unsubscribe&amp;body=Please%20remove%20me%20from%20future%20emails.\" style=\"color:#5C6470;text-decoration:underline;\">unsubscribe</a> anytime and I won&rsquo;t email you again.</div>",
+                html.trim_end()
+            )
+        }
+    });
+
+    (next_text, next_html)
+}
+
 /// Generates an email-client-compatible clickable video thumbnail card (for YouTube Shorts, Loom, or hosted demos).
 pub fn build_video_thumbnail_html(title: &str, video_url: &str, thumbnail_url: &str) -> String {
     let esc = |s: &str| {
@@ -145,5 +195,13 @@ mod tests {
         let card = build_video_thumbnail_html("2-min Demo", "https://loom.com/share/abc", "https://cdn.example/thumb.jpg");
         assert!(card.contains("https://loom.com/share/abc"));
         assert!(card.contains("2-min Demo"));
+
+        let (t, h) = ensure_opt_out_footer("Hi Maya, quick idea.", Some("<p>Hi Maya, quick idea.</p>"), "me@studio.com");
+        assert!(t.to_ascii_lowercase().contains("unsubscribe"));
+        assert!(h.as_deref().unwrap().contains("mailto:me@studio.com?subject=Unsubscribe"));
+        // Idempotent: second pass does not duplicate footer
+        let (t2, h2) = ensure_opt_out_footer(&t, h.as_deref(), "me@studio.com");
+        assert_eq!(t, t2);
+        assert_eq!(h, h2);
     }
 }

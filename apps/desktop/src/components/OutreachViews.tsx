@@ -39,10 +39,10 @@ export function CampaignsView(props: {
   const [campName, setCampName] = useState("");
   const [subject, setSubject] = useState("Quick automation idea for {{company}}");
   const [textBody, setTextBody] = useState(
-    "Hi {{first_name}},\n\nNoticed your team is growing operations. Would a 2-minute walkthrough of an automated onboarding workflow be useful?\n\nReply stop or unsubscribe anytime.",
+    "Hi {{first_name}},\n\nNoticed your team is growing operations. Would a 2-minute walkthrough of an automated onboarding workflow be useful?\n\n---\nNot interested? Reply \"unsubscribe\" or \"stop\" anytime and I won't email you again.",
   );
   const [htmlBody, setHtmlBody] = useState(
-    "<p>Hi {{first_name}},</p><p>Noticed your team is growing operations. Would a 2-minute walkthrough be useful?</p><p style='color:#5C6470;font-size:12px;'>Reply stop or unsubscribe anytime.</p>",
+    "<p>Hi {{first_name}},</p><p>Noticed your team is growing operations. Would a 2-minute walkthrough be useful?</p><div style='margin-top:24px;padding-top:12px;border-top:1px solid #E3E7EC;font-size:11px;color:#5C6470;'>Not interested? Reply &ldquo;stop&rdquo; or <a href='mailto:{{sender_email}}?subject=Unsubscribe' style='color:#5C6470;text-decoration:underline;'>unsubscribe</a> anytime and I won&rsquo;t email you again.</div>",
   );
   const [previewMode, setPreviewMode] = useState<"desktop" | "mobile">("desktop");
   const [checkResult, setCheckResult] = useState<ContentCheckResult | null>(null);
@@ -430,6 +430,9 @@ export function CampaignsView(props: {
             >
               Send test
             </button>
+          </div>
+          <div className="rounded border border-teal-200 bg-teal-50/40 px-2.5 py-1.5 text-[10px] text-teal-900">
+            <strong>Auto opt-out guaranteed:</strong> every outgoing email automatically includes a clean styled opt-out footer + native <span className="font-mono">List-Unsubscribe</span> header. Anyone who clicks Unsubscribe or replies &ldquo;stop&rdquo; is permanently suppressed from all future emails and sequences.
           </div>
           {aiNotes && (
             <div className="rounded border border-blue-200 bg-blue-50/40 p-2.5 font-mono text-[11px]">

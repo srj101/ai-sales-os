@@ -502,7 +502,7 @@ export function ContactsView(props: {
                   : "border-hairline bg-canvas text-muted"
               }`}
             >
-              ● Checking / Review ({yellowCount})
+              ● Review ({yellowCount})
             </button>
             <button
               onClick={() => setViewMode("red")}
