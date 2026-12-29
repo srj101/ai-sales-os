@@ -79,6 +79,7 @@ pub struct WorkerStatusSnapshot {
     pub running: bool,
     pub global_paused: bool,
     pub sending_paused: bool,
+    pub discovery_paused: bool,
     pub queued_count: i64,
     pub running_count: i64,
     pub retry_wait_count: i64,

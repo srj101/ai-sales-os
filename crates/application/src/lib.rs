@@ -8,15 +8,18 @@ use contact_intelligence::ContactIntelligenceService;
 use crawler::{PlaywrightSidecar, WebCrawler};
 use crm::CrmService;
 use database::{AgencyRepo, CompanyRepo, ContactRepo, CrmRepo, Database, EmailRepo, JobRepo, ResearchRepo};
-use discovery::DiscoveryService;
+use discovery::{
+    BraveSearchProvider, DiscoveryService, GooglePlacesProvider, GoogleSearchCseProvider,
+    LeadQualityPolicy, PublicJsonFeedProvider, SerperSearchProvider,
+};
 use domain::{
     new_id, now_iso, ActivityFeedItem, AiProviderConfig, Asset, Campaign, CampaignMetric, Company,
-    ConsentRecord, Contact, DashboardSummary, Deal, DiscoveryRun, DnsCheck, DomainError,
-    DomainRecord, DomainResult, EligibilityCheck, EmailAccount, EmailTemplate, EmailThread,
-    EmailVerificationRecord, InboundMessage, Job, Note, Opportunity, OutboundMessage,
-    PipelineMetric, ReplyCategory, ResearchEvidence, ResearchReport, SecretStore, SendResult,
-    Sequence, SequenceEnrollment, SequenceStep, ServiceOffering, Suppression, SystemHealth, Task,
-    WorkerStatusSnapshot,
+    ConsentRecord, Contact, DashboardSummary, Deal, DiscoveryRequest, DiscoveryRun, DiscoverySource,
+    DnsCheck, DomainError, DomainRecord, DomainResult, EligibilityCheck,
+    EmailAccount, EmailTemplate, EmailThread, EmailVerificationRecord, InboundMessage, Job, Note,
+    Opportunity, OutboundMessage, PipelineMetric, ReplyCategory, ResearchEvidence, ResearchReport,
+    SecretStore, SendResult, Sequence, SequenceEnrollment, SequenceStep, ServiceOffering,
+    Suppression, SystemHealth, Task, WorkerStatusSnapshot,
 };
 use domain_health::DomainHealthService;
 use email_engine::{
@@ -33,9 +36,9 @@ use opportunity_engine::OpportunityService;
 use security::{InMemorySecretStore, MacOsKeychainStore};
 use sequence_engine::SequenceService;
 use std::collections::HashMap;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::Arc;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 /// Central application orchestration facade used by Tauri commands and end-to-end tests.
 pub struct AppServices {
@@ -67,7 +70,234 @@ pub struct AppServices {
     pub assets: AssetManagerService,
     pub analytics: AnalyticsService,
     local_ai_enabled: Arc<AtomicBool>,
+    discovery_interval_secs: Arc<AtomicU64>,
     started_at: Instant,
+}
+
+struct DiscoveryJobHandler {
+    db: Database,
+    secrets: Arc<dyn SecretStore>,
+    bus: EventBus,
+}
+
+#[async_trait]
+impl JobHandler for DiscoveryJobHandler {
+    async fn execute(&self, job: &Job) -> DomainResult<()> {
+        let payload: serde_json::Value = serde_json::from_str(&job.payload_json)
+            .map_err(|e| DomainError::Validation(e.to_string()))?;
+        let source_id = payload["source_id"].as_str();
+        let agency_repo = AgencyRepo::new(self.db.clone());
+        let discovery_svc = DiscoveryService::new(self.db.clone());
+
+        let sources = agency_repo.list_discovery_sources().await?;
+        let Some(source) = source_id.and_then(|id| sources.into_iter().find(|s| s.id == id)) else {
+            return Err(DomainError::NotFound {
+                entity: "discovery_source".into(),
+                id: source_id.unwrap_or("unknown").into(),
+            });
+        };
+        if !source.enabled {
+            return Ok(());
+        }
+
+        let cfg: serde_json::Value = source
+            .configuration_json
+            .as_deref()
+            .and_then(|s| serde_json::from_str(s).ok())
+            .unwrap_or_default();
+        let query = cfg["query"].as_str().unwrap_or("software").to_string();
+        let location = cfg["location"].as_str().map(str::to_string);
+        let limit = cfg["limit"].as_u64().unwrap_or(20).clamp(1, 50) as usize;
+        let auto_research = cfg["auto_research"].as_bool().unwrap_or(true);
+
+        let started = now_iso();
+        let discovered = match source.source_type.as_str() {
+            "google_places" => {
+                let kc_ref = cfg["keychain_reference"].as_str().ok_or_else(|| {
+                    DomainError::Security("google_places source missing keychain_reference".into())
+                })?;
+                let api_key = self.secrets.get_secret(kc_ref)?.ok_or_else(|| {
+                    DomainError::Security(format!("missing API key in Keychain for '{kc_ref}'"))
+                })?;
+                let provider = GooglePlacesProvider::new(api_key);
+                <GooglePlacesProvider as domain::DiscoveryProvider>::discover(
+                    &provider,
+                    DiscoveryRequest {
+                        source_id: Some(source.id.clone()),
+                        query,
+                        location,
+                        limit,
+                    },
+                )
+                .await?
+            }
+            "google_custom_search" => {
+                let kc_ref = cfg["keychain_reference"].as_str().ok_or_else(|| {
+                    DomainError::Security("google_custom_search missing keychain_reference".into())
+                })?;
+                let cx = cfg["search_engine_id"].as_str().ok_or_else(|| {
+                    DomainError::Validation("google_custom_search missing search_engine_id".into())
+                })?;
+                let api_key = self.secrets.get_secret(kc_ref)?.ok_or_else(|| {
+                    DomainError::Security(format!("missing API key in Keychain for '{kc_ref}'"))
+                })?;
+                let provider = GoogleSearchCseProvider::new(api_key, cx.to_string());
+                <GoogleSearchCseProvider as domain::DiscoveryProvider>::discover(
+                    &provider,
+                    DiscoveryRequest {
+                        source_id: Some(source.id.clone()),
+                        query,
+                        location,
+                        limit,
+                    },
+                )
+                .await?
+            }
+            "brave_search" => {
+                let kc_ref = cfg["keychain_reference"].as_str().ok_or_else(|| {
+                    DomainError::Security("brave_search missing keychain_reference".into())
+                })?;
+                let api_key = self.secrets.get_secret(kc_ref)?.ok_or_else(|| {
+                    DomainError::Security(format!("missing API key in Keychain for '{kc_ref}'"))
+                })?;
+                let provider = BraveSearchProvider::new(api_key);
+                <BraveSearchProvider as domain::DiscoveryProvider>::discover(
+                    &provider,
+                    DiscoveryRequest {
+                        source_id: Some(source.id.clone()),
+                        query,
+                        location,
+                        limit,
+                    },
+                )
+                .await?
+            }
+            "serper_search" => {
+                let kc_ref = cfg["keychain_reference"].as_str().ok_or_else(|| {
+                    DomainError::Security("serper_search missing keychain_reference".into())
+                })?;
+                let api_key = self.secrets.get_secret(kc_ref)?.ok_or_else(|| {
+                    DomainError::Security(format!("missing API key in Keychain for '{kc_ref}'"))
+                })?;
+                let provider = SerperSearchProvider::new(api_key);
+                <SerperSearchProvider as domain::DiscoveryProvider>::discover(
+                    &provider,
+                    DiscoveryRequest {
+                        source_id: Some(source.id.clone()),
+                        query,
+                        location,
+                        limit,
+                    },
+                )
+                .await?
+            }
+            "public_json_feed" => {
+                let feed_url = cfg["url"].as_str().ok_or_else(|| {
+                    DomainError::Validation("public_json_feed source missing 'url'".into())
+                })?;
+                let provider = PublicJsonFeedProvider::new(feed_url);
+                <PublicJsonFeedProvider as domain::DiscoveryProvider>::discover(
+                    &provider,
+                    DiscoveryRequest {
+                        source_id: Some(source.id.clone()),
+                        query,
+                        location,
+                        limit,
+                    },
+                )
+                .await?
+            }
+            "public_directory_page" => {
+                let page_url = cfg["url"].as_str().ok_or_else(|| {
+                    DomainError::Validation("public_directory_page source missing 'url'".into())
+                })?;
+                let crawler = WebCrawler::default_mac()?;
+                let page = crawler.fetch_page(page_url).await?;
+                let mut seen = std::collections::HashSet::new();
+                page.links
+                    .into_iter()
+                    .filter_map(|link| {
+                        let dom = domain::normalize_domain(&link)?;
+                        if !seen.insert(dom.clone()) {
+                            return None;
+                        }
+                        Some(domain::DiscoveredCompany {
+                            name: dom.split('.').next().unwrap_or(&dom).to_string(),
+                            website: Some(format!("https://{dom}")),
+                            description: page.meta_description.clone(),
+                            industry: cfg["industry"].as_str().map(str::to_string),
+                            country: location.clone(),
+                            city: None,
+                            employee_range: None,
+                            source_url: Some(page_url.to_string()),
+                            source_type: "public_directory_page".into(),
+                            evidence_json: None,
+                        })
+                    })
+                    .take(limit)
+                    .collect()
+            }
+            other => {
+                return Err(DomainError::Validation(format!(
+                    "unsupported discovery source_type: '{other}'"
+                )));
+            }
+        };
+
+        let found = discovered.len();
+        let policy = LeadQualityPolicy {
+            min_score: cfg["min_quality_score"].as_f64().unwrap_or(40.0),
+            require_website: true,
+            preferred_industries: cfg["preferred_industries"]
+                .as_array()
+                .map(|a| a.iter().filter_map(|v| v.as_str().map(str::to_string)).collect())
+                .unwrap_or_default(),
+            target_countries: cfg["target_countries"]
+                .as_array()
+                .map(|a| a.iter().filter_map(|v| v.as_str().map(str::to_string)).collect())
+                .unwrap_or_default(),
+        };
+        let (companies, created, _dedup, rejected) = discovery_svc
+            .ingest_quality_batch(&discovered, Some(&source.id), &policy)
+            .await?;
+        let _ = agency_repo.touch_discovery_source_last_run(&source.id).await;
+        let run = DiscoveryRun {
+            id: new_id(),
+            source_id: Some(source.id.clone()),
+            status: "completed".into(),
+            started_at: Some(started),
+            completed_at: Some(now_iso()),
+            records_found: found as i64,
+            records_imported: created as i64,
+            error_message: if rejected > 0 {
+                Some(format!("filtered out {rejected} low-quality/platform records"))
+            } else {
+                None
+            },
+        };
+        let _ = agency_repo.save_discovery_run(&run).await;
+
+        if auto_research {
+            let job_repo = JobRepo::new(self.db.clone());
+            for c in companies {
+                let _ = job_repo
+                    .enqueue(
+                        job_types::JOB_RESEARCH,
+                        serde_json::json!({ "company_id": c.id }),
+                        5,
+                        3,
+                        Some(&format!("research:{}", c.id)),
+                    )
+                    .await;
+            }
+        }
+
+        self.bus.emit(
+            events::DISCOVERY_COMPANY_FOUND,
+            serde_json::json!({ "source_id": source.id, "found": found, "created": created }),
+        );
+        Ok(())
+    }
 }
 
 struct ResearchJobHandler {
@@ -232,8 +462,61 @@ impl AppServices {
                 bus: bus.clone(),
             }),
         );
+        supervisor.register_handler(
+            job_types::JOB_DISCOVERY,
+            Arc::new(DiscoveryJobHandler {
+                db: db.clone(),
+                secrets: secrets.clone(),
+                bus: bus.clone(),
+            }),
+        );
         let supervisor = Arc::new(supervisor);
         supervisor.start().await?;
+
+        let saved_interval = agency_repo
+            .get_setting("discovery_interval_secs")
+            .await
+            .ok()
+            .flatten()
+            .and_then(|v| v.as_u64())
+            .unwrap_or(300)
+            .max(30);
+        let discovery_interval_secs = Arc::new(AtomicU64::new(saved_interval));
+
+        // Continuous app-open-only lead discovery loop: runs forever while app stays open & unpaused.
+        let sched_repo = agency_repo.clone();
+        let sched_sup = supervisor.clone();
+        let sched_interval = discovery_interval_secs.clone();
+        let sched_cancel = supervisor.cancel_token();
+        tokio::spawn(async move {
+            loop {
+                let wait_secs = sched_interval.load(Ordering::SeqCst).max(30);
+                if !sched_sup.is_global_paused() && !sched_sup.is_discovery_paused() {
+                    if let Ok(sources) = sched_repo.list_discovery_sources().await {
+                        let bucket = chrono::Utc::now().timestamp().max(0) as u64 / wait_secs;
+                        for src in sources.into_iter().filter(|s| s.enabled) {
+                            let idem = format!("discovery:{}:{bucket}", src.id);
+                            let _ = sched_sup
+                                .enqueue(
+                                    job_types::JOB_DISCOVERY,
+                                    serde_json::json!({ "source_id": src.id }),
+                                    4,
+                                    3,
+                                    Some(&idem),
+                                )
+                                .await;
+                        }
+                    }
+                }
+                tokio::select! {
+                    _ = sched_cancel.cancelled() => {
+                        tracing::info!("continuous discovery scheduler stopped");
+                        break;
+                    }
+                    _ = tokio::time::sleep(Duration::from_secs(wait_secs.min(60))) => {}
+                }
+            }
+        });
 
         let local_ai_default = config.local_ai_enabled;
         Ok(Self {
@@ -265,6 +548,7 @@ impl AppServices {
             supervisor,
             secrets,
             local_ai_enabled: Arc::new(AtomicBool::new(local_ai_default)),
+            discovery_interval_secs,
             started_at: Instant::now(),
         })
     }
@@ -365,6 +649,87 @@ impl AppServices {
 
     pub async fn list_discovery_runs(&self, limit: i64) -> DomainResult<Vec<DiscoveryRun>> {
         self.agency_repo.list_discovery_runs(limit).await
+    }
+
+    pub async fn list_discovery_sources(&self) -> DomainResult<Vec<DiscoverySource>> {
+        self.agency_repo.list_discovery_sources().await
+    }
+
+    pub async fn save_discovery_source(
+        &self,
+        id: Option<String>,
+        name: String,
+        source_type: String,
+        configuration_json: String,
+        api_key: Option<String>,
+        enabled: bool,
+    ) -> DomainResult<DiscoverySource> {
+        let source_id = id.unwrap_or_else(new_id);
+        let mut cfg: serde_json::Value =
+            serde_json::from_str(&configuration_json).unwrap_or_else(|_| serde_json::json!({}));
+        if let Some(key) = api_key.filter(|k| !k.trim().is_empty()) {
+            let kc_ref = format!("discovery/{source_id}");
+            self.secrets.set_secret(&kc_ref, &key)?;
+            cfg["keychain_reference"] = serde_json::json!(kc_ref);
+        }
+        let src = DiscoverySource {
+            id: source_id,
+            name,
+            source_type,
+            configuration_json: Some(cfg.to_string()),
+            enabled,
+            last_run_at: None,
+            created_at: now_iso(),
+        };
+        self.agency_repo.upsert_discovery_source(&src).await?;
+        Ok(src)
+    }
+
+    pub async fn toggle_discovery_source(&self, id: &str, enabled: bool) -> DomainResult<()> {
+        self.agency_repo
+            .set_discovery_source_enabled(id, enabled)
+            .await
+    }
+
+    pub async fn delete_discovery_source(&self, id: &str) -> DomainResult<()> {
+        self.agency_repo.delete_discovery_source(id).await
+    }
+
+    pub async fn run_discovery_now(&self) -> DomainResult<usize> {
+        let sources = self.agency_repo.list_discovery_sources().await?;
+        let mut queued = 0usize;
+        let ts = chrono::Utc::now().timestamp_millis();
+        for src in sources.into_iter().filter(|s| s.enabled) {
+            let idem = format!("discovery-manual:{}:{ts}", src.id);
+            let (_, created) = self
+                .supervisor
+                .enqueue(
+                    job_types::JOB_DISCOVERY,
+                    serde_json::json!({ "source_id": src.id }),
+                    3,
+                    3,
+                    Some(&idem),
+                )
+                .await?;
+            if created {
+                queued += 1;
+            }
+        }
+        Ok(queued)
+    }
+
+    pub fn get_discovery_interval_secs(&self) -> u64 {
+        self.discovery_interval_secs.load(Ordering::SeqCst)
+    }
+
+    pub async fn set_discovery_interval_secs(&self, seconds: u64) -> DomainResult<u64> {
+        let clamped = seconds.clamp(30, 86400);
+        self.discovery_interval_secs
+            .store(clamped, Ordering::SeqCst);
+        self.agency_repo
+            .set_setting("discovery_interval_secs", serde_json::json!(clamped))
+            .await?;
+        Ok(clamped)
     }
 
     pub async fn list_companies(&self, limit: i64, offset: i64) -> DomainResult<Vec<Company>> {

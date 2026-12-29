@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useState } from "react";
+import { listen } from "@tauri-apps/api/event";
 import {
   BarChart3,
   Building2,
@@ -31,6 +32,7 @@ import type {
   DashboardSummary,
   Deal,
   DiscoveryRun,
+  DiscoverySource,
   DomainRecord,
   EmailAccount,
   EmailTemplate,
@@ -86,6 +88,16 @@ export default function App() {
   const [activity, setActivity] = useState<ActivityFeedItem[]>([]);
   const [jobs, setJobs] = useState<Job[]>([]);
   const [runs, setRuns] = useState<DiscoveryRun[]>([]);
+  const [discoverySources, setDiscoverySources] = useState<DiscoverySource[]>([]);
+  const [discoveryIntervalSecs, setDiscoveryIntervalSecs] = useState<number>(300);
+  const [liveLogs, setLiveLogs] = useState<{ ts: string; event: string; detail: string; level: "info" | "ok" | "warn" | "error" }[]>([
+    {
+      ts: new Date().toISOString().slice(11, 19),
+      event: "system:ready",
+      detail: "Live discovery & worker event stream connected.",
+      level: "info",
+    },
+  ]);
   const [companies, setCompanies] = useState<Company[]>([]);
   const [opportunities, setOpportunities] = useState<Opportunity[]>([]);
   const [contacts, setContacts] = useState<Contact[]>([]);
@@ -113,6 +125,8 @@ export default function App() {
       act,
       j,
       dr,
+      ds,
+      di,
       c,
       opp,
       ct,
@@ -138,6 +152,8 @@ export default function App() {
       api.getActivityFeed(20),
       api.listJobs(30),
       api.listDiscoveryRuns(),
+      api.listDiscoverySources(),
+      api.getDiscoveryIntervalSecs(),
       searchQuery.trim() ? api.searchCompanies(searchQuery) : api.listCompanies(100),
       api.listOpportunities(),
       api.listContacts(),
@@ -163,6 +179,8 @@ export default function App() {
     setActivity(act);
     setJobs(j);
     setRuns(dr);
+    setDiscoverySources(ds);
+    setDiscoveryIntervalSecs(di);
     setCompanies(c);
     setOpportunities(opp);
     setContacts(ct);
@@ -183,11 +201,60 @@ export default function App() {
     setPipelineMetrics(pm);
   }, [searchQuery]);
 
+  const pushLog = useCallback(
+    (event: string, detail: string, level: "info" | "ok" | "warn" | "error" = "info") => {
+      const ts = new Date().toISOString().slice(11, 19);
+      setLiveLogs((prev) => [{ ts, event, detail, level }, ...prev].slice(0, 80));
+    },
+    [],
+  );
+
   useEffect(() => {
     refresh();
-    const timer = setInterval(refresh, 5000);
+    const timer = setInterval(refresh, 3000);
     return () => clearInterval(timer);
   }, [refresh]);
+
+  // Subscribe to real-time Tauri backend events for live streaming logs & progress.
+  useEffect(() => {
+    if (!isTauri()) return;
+    const eventNames = [
+      "job:created",
+      "job:started",
+      "job:completed",
+      "job:failed",
+      "discovery:company_found",
+      "research:progress",
+      "research:completed",
+      "system:paused",
+      "system:resumed",
+    ];
+    const unlisteners: Array<() => void> = [];
+    let cancelled = false;
+    (async () => {
+      for (const name of eventNames) {
+        const unlisten = await listen<Record<string, unknown>>(name, (ev) => {
+          if (cancelled) return;
+          const level: "info" | "ok" | "warn" | "error" =
+            name === "job:failed"
+              ? "error"
+              : name === "system:paused"
+                ? "warn"
+                : name === "job:completed" || name === "discovery:company_found" || name === "research:completed"
+                  ? "ok"
+                  : "info";
+          pushLog(name, JSON.stringify(ev.payload ?? {}), level);
+          refresh();
+        });
+        if (cancelled) unlisten();
+        else unlisteners.push(unlisten);
+      }
+    })();
+    return () => {
+      cancelled = true;
+      for (const fn of unlisteners) fn();
+    };
+  }, [pushLog, refresh]);
 
   const toggleGlobalPause = async () => {
     if (workers?.global_paused) {
@@ -284,7 +351,9 @@ export default function App() {
                 </span>
               </div>
               <div className="mt-1 font-mono text-[10px] text-muted">
-                Runs only while open · WAL
+                {!paused && !workers?.discovery_paused
+                  ? `Auto-discovery: ${Math.round(discoveryIntervalSecs / 60)}m`
+                  : "Auto-discovery paused"}
               </div>
             </div>
           )}
@@ -355,7 +424,17 @@ export default function App() {
             />
           )}
           {active === "discovery" && (
-            <DiscoveryView runs={runs} onRefresh={refresh} onNotify={setNotice} />
+            <DiscoveryView
+              runs={runs}
+              sources={discoverySources}
+              intervalSecs={discoveryIntervalSecs}
+              workers={workers}
+              jobs={jobs}
+              liveLogs={liveLogs}
+              onLog={pushLog}
+              onRefresh={refresh}
+              onNotify={setNotice}
+            />
           )}
           {active === "companies" && (
             <CompaniesView

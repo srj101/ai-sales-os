@@ -1,7 +1,7 @@
 use crate::{map_sqlx_err, Database};
 use domain::{
     new_id, now_iso, ActivityFeedItem, AiProviderConfig, CampaignMetric, DashboardSummary,
-    DiscoveryRun, DomainResult, PipelineMetric, ServiceOffering,
+    DiscoveryRun, DiscoverySource, DomainResult, PipelineMetric, ServiceOffering,
 };
 use sqlx::Row;
 
@@ -189,6 +189,77 @@ impl AgencyRepo {
                 error_message: r.get("error_message"),
             })
             .collect())
+    }
+
+    pub async fn upsert_discovery_source(&self, src: &DiscoverySource) -> DomainResult<()> {
+        sqlx::query(
+            "INSERT INTO discovery_sources (id, name, source_type, configuration_json, enabled, last_run_at, created_at)
+             VALUES (?, ?, ?, ?, ?, ?, ?)
+             ON CONFLICT(id) DO UPDATE SET
+                name = excluded.name,
+                source_type = excluded.source_type,
+                configuration_json = excluded.configuration_json,
+                enabled = excluded.enabled",
+        )
+        .bind(&src.id)
+        .bind(&src.name)
+        .bind(&src.source_type)
+        .bind(&src.configuration_json)
+        .bind(src.enabled as i64)
+        .bind(&src.last_run_at)
+        .bind(&src.created_at)
+        .execute(self.db.pool())
+        .await
+        .map_err(map_sqlx_err)?;
+        Ok(())
+    }
+
+    pub async fn list_discovery_sources(&self) -> DomainResult<Vec<DiscoverySource>> {
+        let rows = sqlx::query("SELECT * FROM discovery_sources ORDER BY created_at DESC")
+            .fetch_all(self.db.pool())
+            .await
+            .map_err(map_sqlx_err)?;
+        Ok(rows
+            .iter()
+            .map(|r| DiscoverySource {
+                id: r.get("id"),
+                name: r.get("name"),
+                source_type: r.get("source_type"),
+                configuration_json: r.get("configuration_json"),
+                enabled: r.get::<i64, _>("enabled") != 0,
+                last_run_at: r.get("last_run_at"),
+                created_at: r.get("created_at"),
+            })
+            .collect())
+    }
+
+    pub async fn set_discovery_source_enabled(&self, id: &str, enabled: bool) -> DomainResult<()> {
+        sqlx::query("UPDATE discovery_sources SET enabled = ? WHERE id = ?")
+            .bind(enabled as i64)
+            .bind(id)
+            .execute(self.db.pool())
+            .await
+            .map_err(map_sqlx_err)?;
+        Ok(())
+    }
+
+    pub async fn touch_discovery_source_last_run(&self, id: &str) -> DomainResult<()> {
+        sqlx::query("UPDATE discovery_sources SET last_run_at = ? WHERE id = ?")
+            .bind(now_iso())
+            .bind(id)
+            .execute(self.db.pool())
+            .await
+            .map_err(map_sqlx_err)?;
+        Ok(())
+    }
+
+    pub async fn delete_discovery_source(&self, id: &str) -> DomainResult<()> {
+        sqlx::query("DELETE FROM discovery_sources WHERE id = ?")
+            .bind(id)
+            .execute(self.db.pool())
+            .await
+            .map_err(map_sqlx_err)?;
+        Ok(())
     }
 
     pub async fn dashboard_summary(

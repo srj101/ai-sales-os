@@ -1,9 +1,88 @@
 use crate::state::AppState;
 use domain::{
-    Company, Contact, DiscoveryRun, EmailVerificationRecord, Opportunity, ResearchEvidence,
-    ResearchReport,
+    Company, Contact, DiscoveryRun, DiscoverySource, EmailVerificationRecord, Opportunity,
+    ResearchEvidence, ResearchReport,
 };
 use tauri::State;
+
+#[tauri::command]
+pub async fn list_discovery_sources(
+    state: State<'_, AppState>,
+) -> Result<Vec<DiscoverySource>, String> {
+    state
+        .services
+        .list_discovery_sources()
+        .await
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub async fn save_discovery_source(
+    id: Option<String>,
+    name: String,
+    source_type: String,
+    configuration_json: String,
+    api_key: Option<String>,
+    enabled: bool,
+    state: State<'_, AppState>,
+) -> Result<DiscoverySource, String> {
+    state
+        .services
+        .save_discovery_source(id, name, source_type, configuration_json, api_key, enabled)
+        .await
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub async fn toggle_discovery_source(
+    id: String,
+    enabled: bool,
+    state: State<'_, AppState>,
+) -> Result<(), String> {
+    state
+        .services
+        .toggle_discovery_source(&id, enabled)
+        .await
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub async fn delete_discovery_source(
+    id: String,
+    state: State<'_, AppState>,
+) -> Result<(), String> {
+    state
+        .services
+        .delete_discovery_source(&id)
+        .await
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub async fn run_discovery_now(state: State<'_, AppState>) -> Result<usize, String> {
+    state
+        .services
+        .run_discovery_now()
+        .await
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub async fn get_discovery_interval_secs(state: State<'_, AppState>) -> Result<u64, String> {
+    Ok(state.services.get_discovery_interval_secs())
+}
+
+#[tauri::command]
+pub async fn set_discovery_interval_secs(
+    seconds: u64,
+    state: State<'_, AppState>,
+) -> Result<u64, String> {
+    state
+        .services
+        .set_discovery_interval_secs(seconds)
+        .await
+        .map_err(|e| e.to_string())
+}
 
 #[tauri::command]
 pub async fn list_discovery_runs(

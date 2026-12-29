@@ -25,6 +25,7 @@ pub struct JobSupervisor {
     handlers: Arc<HashMap<String, Arc<dyn JobHandler>>>,
     global_paused: Arc<AtomicBool>,
     sending_paused: Arc<AtomicBool>,
+    discovery_paused: Arc<AtomicBool>,
     running: Arc<AtomicBool>,
     cancel: CancellationToken,
     loop_handle: Mutex<Option<JoinHandle<()>>>,
@@ -40,6 +41,7 @@ impl JobSupervisor {
             handlers: Arc::new(HashMap::new()),
             global_paused: Arc::new(AtomicBool::new(false)),
             sending_paused: Arc::new(AtomicBool::new(false)),
+            discovery_paused: Arc::new(AtomicBool::new(false)),
             running: Arc::new(AtomicBool::new(false)),
             cancel: CancellationToken::new(),
             loop_handle: Mutex::new(None),
@@ -89,6 +91,7 @@ impl JobSupervisor {
         let handlers = self.handlers.clone();
         let global_paused = self.global_paused.clone();
         let sending_paused = self.sending_paused.clone();
+        let discovery_paused = self.discovery_paused.clone();
         let cancel = self.cancel.clone();
         let lease_seconds = self.lease_seconds;
         let max_concurrent = (self.config.discovery_concurrency
@@ -119,11 +122,15 @@ impl JobSupervisor {
                     continue;
                 };
 
-                let exclude: Vec<&str> = if sending_paused.load(Ordering::SeqCst) {
-                    vec![job_types::JOB_EMAIL_SEND, job_types::JOB_FOLLOW_UP]
-                } else {
-                    vec![]
-                };
+                let mut exclude: Vec<&str> = Vec::new();
+                if sending_paused.load(Ordering::SeqCst) {
+                    exclude.push(job_types::JOB_EMAIL_SEND);
+                    exclude.push(job_types::JOB_FOLLOW_UP);
+                }
+                if discovery_paused.load(Ordering::SeqCst) {
+                    exclude.push(job_types::JOB_DISCOVERY);
+                    exclude.push(job_types::JOB_CRAWL);
+                }
 
                 match repo.claim_next(lease_seconds, &exclude).await {
                     Ok(Some(job)) => {
@@ -219,12 +226,32 @@ impl JobSupervisor {
             .emit(events::SYSTEM_RESUMED, serde_json::json!({ "scope": "sending" }));
     }
 
+    pub fn pause_discovery(&self) {
+        self.discovery_paused.store(true, Ordering::SeqCst);
+        self.bus
+            .emit(events::SYSTEM_PAUSED, serde_json::json!({ "scope": "discovery" }));
+    }
+
+    pub fn resume_discovery(&self) {
+        self.discovery_paused.store(false, Ordering::SeqCst);
+        self.bus
+            .emit(events::SYSTEM_RESUMED, serde_json::json!({ "scope": "discovery" }));
+    }
+
     pub fn is_global_paused(&self) -> bool {
         self.global_paused.load(Ordering::SeqCst)
     }
 
     pub fn is_sending_paused(&self) -> bool {
         self.sending_paused.load(Ordering::SeqCst)
+    }
+
+    pub fn is_discovery_paused(&self) -> bool {
+        self.discovery_paused.load(Ordering::SeqCst)
+    }
+
+    pub fn cancel_token(&self) -> CancellationToken {
+        self.cancel.clone()
     }
 
     pub fn is_running(&self) -> bool {
@@ -250,6 +277,7 @@ impl JobSupervisor {
             running: self.is_running(),
             global_paused: self.is_global_paused(),
             sending_paused: self.is_sending_paused(),
+            discovery_paused: self.is_discovery_paused(),
             queued_count: counts.queued,
             running_count: counts.running,
             retry_wait_count: counts.retry_wait,

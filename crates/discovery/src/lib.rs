@@ -1,3 +1,9 @@
+pub mod quality;
+pub mod search;
+
+pub use quality::*;
+pub use search::*;
+
 use async_trait::async_trait;
 use database::{CompanyRepo, Database};
 use domain::{Company, DiscoveredCompany, DiscoveryProvider, DiscoveryRequest, DomainError, DomainResult};
@@ -35,6 +41,44 @@ impl DiscoveryService {
             out.push(company);
         }
         Ok((out, created, deduplicated))
+    }
+
+    /// Quality-gated ingestion: scores every candidate against `policy`, rejects junk/social/spam
+    /// domains before persistence, and stores the quality score on accepted companies.
+    /// Returns `(accepted_companies, created, deduplicated, rejected_low_quality)`.
+    pub async fn ingest_quality_batch(
+        &self,
+        records: &[DiscoveredCompany],
+        source_id: Option<&str>,
+        policy: &LeadQualityPolicy,
+    ) -> DomainResult<(Vec<Company>, usize, usize, usize)> {
+        let mut out = Vec::new();
+        let mut created = 0usize;
+        let mut deduplicated = 0usize;
+        let mut rejected = 0usize;
+
+        for rec in records {
+            let qa = score_lead_quality(rec, policy);
+            if !qa.accepted {
+                rejected += 1;
+                continue;
+            }
+            let (mut company, is_new) = self.company_repo.upsert_discovered(rec, source_id).await?;
+            if company.lead_score < qa.score {
+                let _ = self
+                    .company_repo
+                    .update_score(&company.id, qa.score, &company.source_status)
+                    .await;
+                company.lead_score = qa.score;
+            }
+            if is_new {
+                created += 1;
+            } else {
+                deduplicated += 1;
+            }
+            out.push(company);
+        }
+        Ok((out, created, deduplicated, rejected))
     }
 
     /// Parses and imports a CSV string with headers: name,website,description,industry,country,city,employee_range.
@@ -151,5 +195,100 @@ impl DiscoveryProvider for GooglePlacesProvider {
                 })
             })
             .collect())
+    }
+}
+
+/// SSRF-safe public JSON business directory feed provider.
+/// Accepts either a top-level JSON array or `{ "companies": [...] }` / `{ "items": [...] }`.
+pub struct PublicJsonFeedProvider {
+    feed_url: String,
+    client: reqwest::Client,
+}
+
+impl PublicJsonFeedProvider {
+    pub fn new(feed_url: impl Into<String>) -> Self {
+        Self {
+            feed_url: feed_url.into(),
+            client: reqwest::Client::new(),
+        }
+    }
+}
+
+pub fn parse_directory_json(body: &serde_json::Value, source_url: &str, limit: usize) -> Vec<DiscoveredCompany> {
+    let arr = body
+        .as_array()
+        .or_else(|| body["companies"].as_array())
+        .or_else(|| body["items"].as_array())
+        .cloned()
+        .unwrap_or_default();
+    arr.into_iter()
+        .filter_map(|item| {
+            let name = item["name"].as_str()?.trim().to_string();
+            if name.is_empty() {
+                return None;
+            }
+            Some(DiscoveredCompany {
+                name,
+                website: item["website"].as_str().map(str::to_string),
+                description: item["description"].as_str().map(str::to_string),
+                industry: item["industry"].as_str().map(str::to_string),
+                country: item["country"].as_str().map(str::to_string),
+                city: item["city"].as_str().map(str::to_string),
+                employee_range: item["employee_range"].as_str().map(str::to_string),
+                source_url: Some(source_url.to_string()),
+                source_type: "public_json_feed".to_string(),
+                evidence_json: Some(item.to_string()),
+            })
+        })
+        .take(limit)
+        .collect()
+}
+
+#[async_trait]
+impl DiscoveryProvider for PublicJsonFeedProvider {
+    fn name(&self) -> &str {
+        "public_json_feed"
+    }
+
+    async fn discover(&self, request: DiscoveryRequest) -> DomainResult<Vec<DiscoveredCompany>> {
+        let validated = security::validate_public_url(&self.feed_url)?;
+        let resp = self
+            .client
+            .get(validated.clone())
+            .timeout(std::time::Duration::from_secs(15))
+            .send()
+            .await
+            .map_err(|e| DomainError::Provider(format!("directory feed fetch failed: {e}")))?;
+        if !resp.status().is_success() {
+            return Err(DomainError::Provider(format!(
+                "directory feed HTTP {}",
+                resp.status()
+            )));
+        }
+        let body: serde_json::Value = resp
+            .json()
+            .await
+            .map_err(|e| DomainError::Provider(format!("invalid directory feed json: {e}")))?;
+        Ok(parse_directory_json(&body, validated.as_str(), request.limit.max(1)))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parses_directory_json_feed_and_respects_limit() {
+        let payload = serde_json::json!({
+            "companies": [
+                { "name": "Apex Robotics", "website": "https://apex.example", "industry": "Robotics" },
+                { "name": "Beacon Data", "website": "https://beacon.example", "country": "US" },
+                { "name": "   " }
+            ]
+        });
+        let list = parse_directory_json(&payload, "https://dir.example/feed.json", 2);
+        assert_eq!(list.len(), 2);
+        assert_eq!(list[0].name, "Apex Robotics");
+        assert_eq!(list[1].country.as_deref(), Some("US"));
     }
 }

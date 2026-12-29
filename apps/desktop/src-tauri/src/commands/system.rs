@@ -77,6 +77,18 @@ pub async fn resume_sending(state: State<'_, AppState>) -> Result<(), String> {
 }
 
 #[tauri::command]
+pub async fn pause_discovery(state: State<'_, AppState>) -> Result<(), String> {
+    state.services.supervisor.pause_discovery();
+    Ok(())
+}
+
+#[tauri::command]
+pub async fn resume_discovery(state: State<'_, AppState>) -> Result<(), String> {
+    state.services.supervisor.resume_discovery();
+    Ok(())
+}
+
+#[tauri::command]
 pub async fn get_system_health(state: State<'_, AppState>) -> Result<SystemHealth, String> {
     state
         .services

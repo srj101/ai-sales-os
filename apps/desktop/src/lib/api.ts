@@ -11,6 +11,7 @@ import type {
   DashboardSummary,
   Deal,
   DiscoveryRun,
+  DiscoverySource,
   DnsCheck,
   DomainRecord,
   EligibilityCheck,
@@ -60,6 +61,7 @@ const EMPTY_WORKERS: WorkerStatusSnapshot = {
   running: false,
   global_paused: false,
   sending_paused: false,
+  discovery_paused: false,
   queued_count: 0,
   running_count: 0,
   retry_wait_count: 0,
@@ -113,6 +115,24 @@ export const api = {
   importCompaniesCsv: (csvContent: string) =>
     call<[number, number]>("import_companies_csv", { csvContent }, [0, 0]),
   listDiscoveryRuns: () => call<DiscoveryRun[]>("list_discovery_runs", { limit: 25 }, []),
+  listDiscoverySources: () => call<DiscoverySource[]>("list_discovery_sources", undefined, []),
+  saveDiscoverySource: (payload: {
+    id?: string;
+    name: string;
+    sourceType: string;
+    configurationJson: string;
+    apiKey?: string;
+    enabled: boolean;
+  }) => invoke<DiscoverySource>("save_discovery_source", payload),
+  toggleDiscoverySource: (id: string, enabled: boolean) =>
+    invoke<void>("toggle_discovery_source", { id, enabled }),
+  deleteDiscoverySource: (id: string) => invoke<void>("delete_discovery_source", { id }),
+  runDiscoveryNow: () => invoke<number>("run_discovery_now"),
+  getDiscoveryIntervalSecs: () => call<number>("get_discovery_interval_secs", undefined, 300),
+  setDiscoveryIntervalSecs: (seconds: number) =>
+    invoke<number>("set_discovery_interval_secs", { seconds }),
+  pauseDiscovery: () => (isTauri() ? invoke<void>("pause_discovery") : Promise.resolve()),
+  resumeDiscovery: () => (isTauri() ? invoke<void>("resume_discovery") : Promise.resolve()),
   listCompanies: (limit = 50) => call<Company[]>("list_companies", { limit, offset: 0 }, []),
   searchCompanies: (query: string) => call<Company[]>("search_companies", { query, limit: 25 }, []),
   mergeCompanies: (canonicalId: string, duplicateId: string) =>

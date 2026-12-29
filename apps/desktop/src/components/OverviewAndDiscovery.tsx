@@ -1,10 +1,11 @@
 import { useState } from "react";
-import { Activity, RotateCcw, XCircle } from "lucide-react";
+import { Activity, Pause, Play, RefreshCw, RotateCcw, Trash2, XCircle } from "lucide-react";
 import { api } from "../lib/api";
 import type {
   ActivityFeedItem,
   DashboardSummary,
   DiscoveryRun,
+  DiscoverySource,
   Job,
   SystemHealth,
   WorkerStatusSnapshot,
@@ -176,28 +177,388 @@ export function OverviewView(props: {
   );
 }
 
+export interface LiveLogEntry {
+  ts: string;
+  event: string;
+  detail: string;
+  level: "info" | "ok" | "warn" | "error";
+}
+
 export function DiscoveryView(props: {
   runs: DiscoveryRun[];
+  sources: DiscoverySource[];
+  intervalSecs: number;
+  workers: WorkerStatusSnapshot | null;
+  jobs: Job[];
+  liveLogs: LiveLogEntry[];
+  onLog: (event: string, detail: string, level?: "info" | "ok" | "warn" | "error") => void;
   onRefresh: () => Promise<void>;
   onNotify: (msg: string) => void;
 }) {
-  const { runs, onRefresh, onNotify } = props;
+  const { runs, sources, intervalSecs, workers, jobs, liveLogs, onLog, onRefresh, onNotify } = props;
   const [csvDraft, setCsvDraft] = useState(
     "name,website,description,industry,country,city,employee_range\nNorthstar Labs,https://northstar.example,B2B workflow automation,SaaS,US,Austin,25-80\n",
   );
+  const [srcName, setSrcName] = useState("");
+  const [srcType, setSrcType] = useState<
+    | "public_json_feed"
+    | "public_directory_page"
+    | "google_places"
+    | "google_custom_search"
+    | "brave_search"
+    | "serper_search"
+  >("public_json_feed");
+  const [srcUrl, setSrcUrl] = useState("");
+  const [srcQuery, setSrcQuery] = useState("AI automation agency");
+  const [srcLocation, setSrcLocation] = useState("Austin, US");
+  const [srcCx, setSrcCx] = useState("");
+  const [srcMinScore, setSrcMinScore] = useState(40);
+  const [srcApiKey, setSrcApiKey] = useState("");
+
+  const discoveryPaused = workers?.discovery_paused ?? false;
+  const globalPaused = workers?.global_paused ?? false;
+  const activeContinuous = !discoveryPaused && !globalPaused;
+  const activeDiscoveryJobs = jobs.filter(
+    (j) => (j.job_type === "discovery" || j.job_type === "research") && (j.status === "queued" || j.status === "running" || j.status === "retry_wait"),
+  );
+  const lastRun = runs[0] ?? null;
 
   const handleImport = async () => {
     try {
       const [created, dedup] = await api.importCompaniesCsv(csvDraft);
+      onLog("discovery:csv_import", `imported=${created} deduplicated=${dedup}`, "ok");
       onNotify(`Imported ${created} new companies (${dedup} deduplicated).`);
       await onRefresh();
     } catch (err) {
+      onLog("discovery:csv_error", String(err), "error");
       onNotify(`CSV import failed: ${String(err)}`);
     }
   };
 
+  const handleAddSource = async () => {
+    if (!srcName.trim()) {
+      onNotify("Enter a name for the discovery source.");
+      return;
+    }
+    const isApiSearch =
+      srcType === "google_places" ||
+      srcType === "google_custom_search" ||
+      srcType === "brave_search" ||
+      srcType === "serper_search";
+    const cfg = isApiSearch
+      ? {
+          query: srcQuery,
+          location: srcLocation,
+          limit: 20,
+          auto_research: true,
+          min_quality_score: srcMinScore,
+          ...(srcType === "google_custom_search" ? { search_engine_id: srcCx.trim() } : {}),
+        }
+      : {
+          url: srcUrl.trim(),
+          location: srcLocation,
+          limit: 25,
+          auto_research: true,
+          min_quality_score: srcMinScore,
+        };
+    try {
+      await api.saveDiscoverySource({
+        name: srcName.trim(),
+        sourceType: srcType,
+        configurationJson: JSON.stringify(cfg),
+        apiKey: isApiSearch ? srcApiKey : undefined,
+        enabled: true,
+      });
+      setSrcName("");
+      setSrcUrl("");
+      setSrcApiKey("");
+      setSrcCx("");
+      onNotify("Saved quality-gated discovery source. It runs automatically while the app is open.");
+      await onRefresh();
+    } catch (err) {
+      onNotify(`Failed saving source: ${String(err)}`);
+    }
+  };
+
   return (
-    <div className="space-y-4 max-w-4xl">
+    <div className="max-w-4xl space-y-4">
+      {/* Continuous Lead Collection Control */}
+      <div className="rounded-lg border border-hairline bg-surface p-4 text-xs">
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div>
+            <div className="flex items-center gap-2">
+              <span
+                className={`h-2 w-2 rounded-full ${
+                  activeContinuous ? "bg-teal-700" : "bg-amber-600"
+                }`}
+              />
+              <h2 className="text-sm font-semibold">Continuous Lead Collection</h2>
+              <span className="rounded border border-hairline bg-canvas px-2 py-0.5 font-mono text-[10px]">
+                {activeContinuous ? "auto-collecting while app is open" : "paused"}
+              </span>
+            </div>
+            <p className="mt-1 text-muted">
+              Runs automatically every{" "}
+              <strong className="font-mono text-ink">{Math.round(intervalSecs / 60)} min</strong>{" "}
+              across all enabled sources until you pause discovery, hit Emergency Stop, or quit the app.
+            </p>
+          </div>
+          <div className="flex flex-wrap items-center gap-2">
+            <select
+              value={intervalSecs}
+              onChange={async (e) => {
+                const secs = Number(e.target.value);
+                await api.setDiscoveryIntervalSecs(secs);
+                onNotify(`Discovery interval updated to ${Math.round(secs / 60)} min.`);
+                await onRefresh();
+              }}
+              className="rounded border border-hairline bg-canvas px-2 py-1.5 font-mono text-[11px]"
+            >
+              <option value={60}>Every 1 min</option>
+              <option value={300}>Every 5 min</option>
+              <option value={900}>Every 15 min</option>
+              <option value={1800}>Every 30 min</option>
+              <option value={3600}>Every 60 min</option>
+            </select>
+            <button
+              onClick={async () => {
+                try {
+                  if (discoveryPaused) {
+                    await api.resumeDiscovery();
+                  }
+                  const count = await api.runDiscoveryNow();
+                  const msg =
+                    count > 0
+                      ? `Started ${count} discovery job(s).`
+                      : "No enabled discovery sources yet — add one below or import CSV.";
+                  onLog("discovery:start", msg, count > 0 ? "ok" : "warn");
+                  onNotify(msg);
+                  await onRefresh();
+                } catch (err) {
+                  onLog("discovery:error", String(err), "error");
+                  onNotify(`Run failed: ${String(err)}`);
+                }
+              }}
+              className="inline-flex items-center gap-1 rounded bg-accent px-3 py-1.5 font-medium text-white hover:bg-blue-800"
+            >
+              <RefreshCw size={12} /> Start discovery now
+            </button>
+            <button
+              onClick={async () => {
+                if (discoveryPaused) {
+                  await api.resumeDiscovery();
+                  onLog("discovery:resumed", "Continuous discovery resumed", "ok");
+                  onNotify("Continuous lead discovery resumed.");
+                } else {
+                  await api.pauseDiscovery();
+                  onLog("discovery:paused", "Continuous discovery paused by user", "warn");
+                  onNotify("Continuous lead discovery paused.");
+                }
+                await onRefresh();
+              }}
+              className={`inline-flex items-center gap-1 rounded px-3 py-1.5 font-medium text-white ${
+                discoveryPaused ? "bg-teal-700 hover:bg-teal-800" : "bg-amber-700 hover:bg-amber-800"
+              }`}
+            >
+              {discoveryPaused ? <Play size={12} /> : <Pause size={12} />}
+              {discoveryPaused ? "Resume discovery" : "Stop discovery"}
+            </button>
+          </div>
+        </div>
+
+        {/* Live status & streaming progress bar */}
+        <div className="mt-3 grid grid-cols-2 gap-2 border-t border-hairline pt-3 font-mono text-[11px] sm:grid-cols-4">
+          <div className="rounded border border-hairline bg-canvas px-2.5 py-2">
+            <div className="text-[10px] text-muted">Active sources</div>
+            <div className="font-semibold tabular-nums">
+              {sources.filter((s) => s.enabled).length} / {sources.length}
+            </div>
+          </div>
+          <div className="rounded border border-hairline bg-canvas px-2.5 py-2">
+            <div className="text-[10px] text-muted">In-flight jobs</div>
+            <div className="font-semibold tabular-nums">{activeDiscoveryJobs.length}</div>
+          </div>
+          <div className="rounded border border-hairline bg-canvas px-2.5 py-2">
+            <div className="text-[10px] text-muted">Last run imported</div>
+            <div className="font-semibold tabular-nums">{lastRun?.records_imported ?? 0}</div>
+          </div>
+          <div className="rounded border border-hairline bg-canvas px-2.5 py-2">
+            <div className="text-[10px] text-muted">Queue state</div>
+            <div className="font-semibold">{globalPaused ? "STOPPED" : discoveryPaused ? "PAUSED" : "LIVE"}</div>
+          </div>
+        </div>
+        {activeDiscoveryJobs.length > 0 && (
+          <div className="mt-2 h-1.5 w-full overflow-hidden rounded-full bg-canvas">
+            <div className="h-full w-1/2 animate-pulse rounded-full bg-accent" />
+          </div>
+        )}
+      </div>
+
+      {/* Live Streaming Activity Console */}
+      <div className="rounded-lg border border-hairline bg-[#14171A] p-3.5 text-xs text-slate-100">
+        <div className="mb-2 flex items-center justify-between font-mono text-[10px]">
+          <span className="flex items-center gap-2 uppercase tracking-wider text-slate-300">
+            <span className="h-2 w-2 animate-pulse rounded-full bg-emerald-400" />
+            Live Discovery & Worker Event Stream
+          </span>
+          <span className="text-slate-400">{liveLogs.length} events</span>
+        </div>
+        <div className="max-h-44 space-y-1 overflow-y-auto font-mono text-[11px]">
+          {liveLogs.map((entry, idx) => (
+            <div key={`${entry.ts}-${idx}`} className="flex gap-2 border-b border-white/5 pb-1">
+              <span className="shrink-0 text-slate-500">{entry.ts}</span>
+              <span
+                className={`shrink-0 ${
+                  entry.level === "error"
+                    ? "text-red-400"
+                    : entry.level === "warn"
+                      ? "text-amber-300"
+                      : entry.level === "ok"
+                        ? "text-emerald-400"
+                        : "text-sky-300"
+                }`}
+              >
+                {entry.event}
+              </span>
+              <span className="truncate text-slate-300">{entry.detail}</span>
+            </div>
+          ))}
+        </div>
+      </div>
+
+      {/* Discovery Sources Manager */}
+      <div className="rounded-lg border border-hairline bg-surface p-4 text-xs">
+        <h3 className="text-sm font-semibold">Continuous discovery sources ({sources.length})</h3>
+        <p className="mt-0.5 text-muted">
+          Add permitted Google Maps (Places API), Google Search (CSE/Serper), Brave Search, public JSON feeds, or public directory pages. Every candidate passes the Lead Quality Gate (filters out spam, social/aggregator domains, and missing websites) before saving & auto-queueing research. LinkedIn URLs are kept as enrichment metadata rather than scraping behind login walls.
+        </p>
+        <div className="mt-3 grid grid-cols-1 gap-2 sm:grid-cols-2">
+          <input
+            value={srcName}
+            onChange={(e) => setSrcName(e.target.value)}
+            placeholder="Source name (e.g. SaaS Directory US)"
+            className="rounded border border-hairline bg-canvas px-2.5 py-1.5"
+          />
+          <select
+            value={srcType}
+            onChange={(e) => setSrcType(e.target.value as typeof srcType)}
+            className="rounded border border-hairline bg-canvas px-2.5 py-1.5"
+          >
+            <option value="public_json_feed">Public JSON Directory Feed</option>
+            <option value="public_directory_page">Public Directory Page</option>
+            <option value="google_places">Google Maps / Places API (Keychain)</option>
+            <option value="google_custom_search">Google Search CSE API (Keychain)</option>
+            <option value="brave_search">Brave Web Search API (Keychain)</option>
+            <option value="serper_search">Serper Google Search API (Keychain)</option>
+          </select>
+          {["google_places", "google_custom_search", "brave_search", "serper_search"].includes(srcType) ? (
+            <>
+              <input
+                value={srcQuery}
+                onChange={(e) => setSrcQuery(e.target.value)}
+                placeholder="Search query (e.g. logistics companies)"
+                className="rounded border border-hairline bg-canvas px-2.5 py-1.5"
+              />
+              <input
+                value={srcLocation}
+                onChange={(e) => setSrcLocation(e.target.value)}
+                placeholder="Location (e.g. Austin, US)"
+                className="rounded border border-hairline bg-canvas px-2.5 py-1.5"
+              />
+              {srcType === "google_custom_search" && (
+                <input
+                  value={srcCx}
+                  onChange={(e) => setSrcCx(e.target.value)}
+                  placeholder="Google Search Engine ID (cx)"
+                  className="rounded border border-hairline bg-canvas px-2.5 py-1.5 sm:col-span-2"
+                />
+              )}
+              <input
+                type="password"
+                value={srcApiKey}
+                onChange={(e) => setSrcApiKey(e.target.value)}
+                placeholder="API Key (stored strictly in macOS Keychain)"
+                className="rounded border border-hairline bg-canvas px-2.5 py-1.5 sm:col-span-2"
+              />
+            </>
+          ) : (
+            <>
+              <input
+                value={srcUrl}
+                onChange={(e) => setSrcUrl(e.target.value)}
+                placeholder="https://example.com/companies.json"
+                className="rounded border border-hairline bg-canvas px-2.5 py-1.5"
+              />
+              <input
+                value={srcLocation}
+                onChange={(e) => setSrcLocation(e.target.value)}
+                placeholder="Default country / region"
+                className="rounded border border-hairline bg-canvas px-2.5 py-1.5"
+              />
+            </>
+          )}
+          <label className="flex items-center gap-2 text-[11px] text-muted sm:col-span-2">
+            Min lead quality score:
+            <input
+              type="range"
+              min={20}
+              max={90}
+              step={5}
+              value={srcMinScore}
+              onChange={(e) => setSrcMinScore(Number(e.target.value))}
+            />
+            <span className="font-mono font-semibold text-ink">{srcMinScore}/100</span>
+          </label>
+        </div>
+        <div className="mt-2.5 flex justify-end">
+          <button
+            onClick={handleAddSource}
+            className="rounded-md bg-accent px-3.5 py-1.5 font-medium text-white hover:bg-blue-800"
+          >
+            Add auto-discovery source
+          </button>
+        </div>
+
+        {sources.length > 0 && (
+          <div className="mt-3 space-y-1.5">
+            {sources.map((s) => (
+              <div
+                key={s.id}
+                className="flex flex-wrap items-center justify-between gap-2 rounded border border-hairline bg-canvas px-3 py-2"
+              >
+                <div className="min-w-0">
+                  <div className="font-medium">{s.name}</div>
+                  <div className="font-mono text-[10px] text-muted">
+                    {s.source_type} · last run: {s.last_run_at?.slice(0, 19) ?? "pending"}
+                  </div>
+                </div>
+                <div className="flex items-center gap-1.5">
+                  <button
+                    onClick={async () => {
+                      await api.toggleDiscoverySource(s.id, !s.enabled);
+                      await onRefresh();
+                    }}
+                    className="rounded border border-hairline bg-surface px-2 py-1 text-[10px] hover:border-accent"
+                  >
+                    {s.enabled ? "Disable" : "Enable"}
+                  </button>
+                  <button
+                    onClick={async () => {
+                      await api.deleteDiscoverySource(s.id);
+                      await onRefresh();
+                    }}
+                    className="rounded border border-hairline bg-surface px-2 py-1 text-red-700"
+                  >
+                    <Trash2 size={11} />
+                  </button>
+                </div>
+              </div>
+            ))}
+          </div>
+        )}
+      </div>
+
+      {/* CSV Import */}
       <div className="rounded-lg border border-hairline bg-surface p-4">
         <h2 className="text-sm font-semibold">Import companies from CSV</h2>
         <p className="mt-1 text-xs text-muted">
@@ -207,7 +568,7 @@ export function DiscoveryView(props: {
         <textarea
           value={csvDraft}
           onChange={(e) => setCsvDraft(e.target.value)}
-          rows={7}
+          rows={6}
           className="mt-3 w-full rounded-md border border-hairline bg-canvas p-2.5 font-mono text-xs focus:border-accent focus:outline-none"
         />
         <div className="mt-3 flex items-center justify-between">

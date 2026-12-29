@@ -41,6 +41,7 @@ export interface WorkerStatusSnapshot {
   running: boolean;
   global_paused: boolean;
   sending_paused: boolean;
+  discovery_paused: boolean;
   queued_count: number;
   running_count: number;
   retry_wait_count: number;
@@ -48,6 +49,16 @@ export interface WorkerStatusSnapshot {
   paused_count: number;
   completed_count: number;
   concurrency: WorkerConfig;
+}
+
+export interface DiscoverySource {
+  id: string;
+  name: string;
+  source_type: string;
+  configuration_json: string | null;
+  enabled: boolean;
+  last_run_at: string | null;
+  created_at: string;
 }
 
 export interface SystemHealth {

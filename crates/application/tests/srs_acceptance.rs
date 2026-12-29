@@ -549,3 +549,96 @@ async fn srs_07_full_workflow_composer_pkce_crm_tasks_and_health() {
 
     app.shutdown().await;
 }
+
+#[tokio::test]
+async fn srs_08_continuous_discovery_sources_and_pause_control() {
+    let (_tmp, paths) = temp_paths();
+    let app = AppServices::boot_in_memory(paths).await.unwrap();
+
+    // Save a discovery source with Keychain API key (never stored in SQLite config)
+    let src = app
+        .save_discovery_source(
+            None,
+            "Austin SaaS Places".into(),
+            "google_places".into(),
+            serde_json::json!({ "query": "software", "location": "Austin, US", "limit": 10 }).to_string(),
+            Some("test-places-api-key".into()),
+            true,
+        )
+        .await
+        .unwrap();
+    let listed = app.list_discovery_sources().await.unwrap();
+    assert_eq!(listed.len(), 1);
+    assert!(listed[0]
+        .configuration_json
+        .as_deref()
+        .unwrap()
+        .contains("keychain_reference"));
+    assert!(!listed[0]
+        .configuration_json
+        .as_deref()
+        .unwrap()
+        .contains("test-places-api-key"));
+
+    // Interval persists across calls
+    assert_eq!(app.set_discovery_interval_secs(120).await.unwrap(), 120);
+    assert_eq!(app.get_discovery_interval_secs(), 120);
+
+    // Pause discovery independently without pausing sending or global supervisor
+    app.supervisor.pause_discovery();
+    let snap = app.get_worker_status().await.unwrap();
+    assert!(snap.discovery_paused);
+    assert!(!snap.global_paused);
+    assert!(!snap.sending_paused);
+    app.supervisor.resume_discovery();
+    assert!(!app.get_worker_status().await.unwrap().discovery_paused);
+
+    // Manual trigger queues durable job
+    let queued = app.run_discovery_now().await.unwrap();
+    assert_eq!(queued, 1);
+
+    app.toggle_discovery_source(&src.id, false).await.unwrap();
+    assert!(!app.list_discovery_sources().await.unwrap()[0].enabled);
+    app.delete_discovery_source(&src.id).await.unwrap();
+    assert!(app.list_discovery_sources().await.unwrap().is_empty());
+
+    // Quality gate rejects social/aggregator/spam leads and accepts strong ICP companies
+    let mixed = vec![
+        DiscoveredCompany {
+            name: "LinkedIn Profile".into(),
+            website: Some("https://www.linkedin.com/company/acme".into()),
+            description: Some("Software".into()),
+            industry: Some("SaaS".into()),
+            country: Some("US".into()),
+            city: None,
+            employee_range: None,
+            source_url: None,
+            source_type: "google_custom_search".into(),
+            evidence_json: None,
+        },
+        DiscoveredCompany {
+            name: "Clearline Systems".into(),
+            website: Some("https://clearline.example".into()),
+            description: Some("B2B data pipelines and API automation for mid-market teams.".into()),
+            industry: Some("Data Engineering".into()),
+            country: Some("US".into()),
+            city: Some("Denver".into()),
+            employee_range: Some("50-150".into()),
+            source_url: Some("https://search.example/clearline".into()),
+            source_type: "brave_search".into(),
+            evidence_json: Some("{\"rank\":1}".into()),
+        },
+    ];
+    let policy = discovery::LeadQualityPolicy::default();
+    let (accepted, created, _dedup, rejected) = app
+        .discovery
+        .ingest_quality_batch(&mixed, None, &policy)
+        .await
+        .unwrap();
+    assert_eq!(created, 1);
+    assert_eq!(rejected, 1);
+    assert_eq!(accepted[0].name, "Clearline Systems");
+    assert!(accepted[0].lead_score >= 80.0);
+
+    app.shutdown().await;
+}
