@@ -2,9 +2,7 @@
 
 ## Target Deployment
 
-- **Device:** Mac mini
-- **Processor:** Apple M-series Pro (arm64)
-- **Memory:** 16 GB unified RAM
+- **Platform:** Local desktop workstation (macOS arm64)
 - **Execution model:** Foreground-scoped — background workers run **only while the app is open**
 - **Backend hosting:** None (local-first)
 - **Persistent storage:** Local SQLite (WAL) + filesystem under `~/Library/Application Support/AISalesOS/`
@@ -33,7 +31,7 @@ Each service carries its own ICP, qualification criteria, opportunity signals, p
 8. Send & follow up (approved sequences, reply monitoring, automatic stop rules)
 9. Manage conversations & deals (unified inbox, reply classification, CRM pipeline)
 
-## Memory Budget Targets (16 GB Unified RAM)
+## Resource & Memory Targets
 
 | Component | Target RAM |
 | --- | --- |

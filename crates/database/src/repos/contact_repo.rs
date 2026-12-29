@@ -33,7 +33,7 @@ pub struct CuratedLead {
     pub legal_basis: Option<String>,
     pub eligibility_reason: Option<String>,
     pub is_suppressed: bool,
-    /// `"green"` (ready to email), `"yellow"` (verifying / review / consent needed), `"red"` (blocked / bounce / suppressed)
+    /// `"green"` (ready to email), `"yellow"` (verifying / review / basis needed), `"linkedin"` (LinkedIn decision-maker without email yet), `"red"` (suppressed / invalid / low fit)
     pub signal: String,
     pub readiness_label: String,
 }
@@ -151,6 +151,60 @@ impl ContactRepo {
         })
     }
 
+    pub async fn attach_email_if_missing(
+        &self,
+        contact_id: &str,
+        email: &str,
+    ) -> DomainResult<()> {
+        let now = now_iso();
+        sqlx::query(
+            "UPDATE contacts SET email = ?, email_status = 'unverified', updated_at = ?
+             WHERE id = ? AND (email IS NULL OR TRIM(email) = '')",
+        )
+        .bind(email)
+        .bind(&now)
+        .bind(contact_id)
+        .execute(self.db.pool())
+        .await
+        .map_err(map_sqlx_err)?;
+        Ok(())
+    }
+
+    pub async fn list_companies_needing_email_boost(
+        &self,
+        limit: i64,
+    ) -> DomainResult<Vec<(String, String, Option<String>)>> {
+        let rows = sqlx::query(
+            "SELECT co.id, co.primary_domain, co.country
+             FROM companies co
+             WHERE co.primary_domain IS NOT NULL
+               AND co.source_status = 'researched'
+               AND NOT EXISTS (
+                   SELECT 1 FROM contacts ct
+                   WHERE ct.company_id = co.id
+                     AND ct.email IS NOT NULL AND TRIM(ct.email) != ''
+                     AND LOWER(ct.email) NOT LIKE 'info@%'
+                     AND LOWER(ct.email) NOT LIKE 'contact@%'
+                     AND LOWER(ct.email) NOT LIKE 'hello@%'
+                     AND LOWER(ct.email) NOT LIKE 'sales@%'
+                     AND LOWER(ct.email) NOT LIKE 'support@%'
+               )
+               AND NOT EXISTS (
+                   SELECT 1 FROM audit_logs a WHERE a.action = 'email_boost_ran' AND a.entity_id = co.id
+               )
+             ORDER BY co.lead_score DESC
+             LIMIT ?",
+        )
+        .bind(limit)
+        .fetch_all(self.db.pool())
+        .await
+        .map_err(map_sqlx_err)?;
+        Ok(rows
+            .iter()
+            .map(|r| (r.get("id"), r.get("primary_domain"), r.get("country")))
+            .collect())
+    }
+
     pub async fn list_unverified_with_email(&self, limit: i64) -> DomainResult<Vec<Contact>> {
         let rows = sqlx::query(
             "SELECT * FROM contacts
@@ -237,8 +291,10 @@ impl ContactRepo {
                 ) AS is_suppressed
              FROM contacts ct
              JOIN companies co ON co.id = ct.company_id
-             WHERE ct.email IS NOT NULL AND TRIM(ct.email) != ''
+             WHERE (ct.email IS NOT NULL AND TRIM(ct.email) != '')
+                OR (ct.linkedin_url IS NOT NULL AND TRIM(ct.linkedin_url) != '')
              ORDER BY
+                CASE WHEN ct.email IS NOT NULL AND TRIM(ct.email) != '' THEN 0 ELSE 1 END ASC,
                 co.lead_score DESC,
                 CASE ct.seniority
                     WHEN 'c_level' THEN 0
@@ -302,7 +358,19 @@ impl ContactRepo {
             let jurisdiction: Option<String> = r.get("jurisdiction");
             let company_status: String = r.get("company_status");
 
-            let (signal, readiness_label) = if is_suppressed {
+            let has_email = email_val
+                .as_deref()
+                .map(|e| !e.trim().is_empty())
+                .unwrap_or(false);
+            let linkedin_val: Option<String> = r.get("linkedin_url");
+            let has_linkedin = linkedin_val
+                .as_deref()
+                .map(|u| !u.trim().is_empty())
+                .unwrap_or(false);
+
+            let (signal, readiness_label) = if !has_email && has_linkedin {
+                ("linkedin", "LinkedIn ready — email lookup active")
+            } else if is_suppressed {
                 ("red", "Suppressed — do not send")
             } else if matches!(email_status.as_str(), "invalid" | "disposable")
                 || bounce_risk.as_deref() == Some("certain_bounce")
@@ -319,14 +387,14 @@ impl ContactRepo {
             } else if email_status == "verified"
                 && eligibility_result.as_deref() == Some("eligible")
             {
-                ("green", "Ready — verified & consent on file")
+                ("green", "Ready — verified & basis on file")
             } else if email_status == "verified"
                 && eligibility_result.as_deref() == Some("review_required")
                 && jurisdiction.as_deref().map(|j| j.eq_ignore_ascii_case("us_can_spam")).unwrap_or(false)
             {
                 ("green", "Ready — US CAN-SPAM B2B (opt-out required)")
             } else if eligibility_result.as_deref() == Some("blocked") {
-                ("yellow", "Verified email — legal basis needed")
+                ("yellow", "Verified email — record basis to send")
             } else {
                 ("yellow", "Checking legal eligibility")
             };
@@ -350,7 +418,7 @@ impl ContactRepo {
                 seniority: r.get("seniority"),
                 email: r.get("email"),
                 phone: r.get("phone"),
-                linkedin_url: r.get("linkedin_url"),
+                linkedin_url: linkedin_val,
                 email_status,
                 bounce_risk,
                 is_role_based,

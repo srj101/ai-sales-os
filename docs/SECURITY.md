@@ -10,7 +10,7 @@
 
 - `security::ssrf::validate_public_url` enforces `http`/`https` schemes, blocks `localhost`, loopback (`127.0.0.0/8`, `::1`), RFC 1918 private ranges, link-local / cloud metadata (`169.254.169.254`), CGNAT (`100.64.0.0/10`), and IPv6 private/link-local addresses.
 - Redirects are re-validated at every hop.
-- Strict request timeout and max response body byte limit prevent memory spikes on the 16 GB Mac mini.
+- Strict request timeout and max response body byte limit prevent excessive memory usage.
 
 ## Attachment & Content Safety
 

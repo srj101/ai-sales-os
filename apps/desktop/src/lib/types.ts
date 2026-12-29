@@ -216,7 +216,7 @@ export interface CuratedLead {
   legal_basis: string | null;
   eligibility_reason: string | null;
   is_suppressed: boolean;
-  signal: "green" | "yellow" | "red";
+  signal: "green" | "yellow" | "red" | "linkedin";
   readiness_label: string;
 }
 

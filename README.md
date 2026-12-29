@@ -1,6 +1,6 @@
 # AI Sales OS
 
-**Local-first, Rust-powered desktop sales automation platform engineered for Apple Silicon (16 GB Mac mini M-series Pro).**
+**Local-first, Rust-powered desktop sales automation platform for macOS.**
 
 No VPS. No always-running daemon. No LaunchAgent. No Redis. Background workers run **only while the desktop app is open** — quitting pauses work safely in SQLite WAL, and reopening recovers unfinished jobs automatically.
 
@@ -82,7 +82,7 @@ Persistent **Pause sending** and **Emergency stop** controls remain pinned in th
 
 ---
 
-## 16 GB Apple Silicon Tuning
+## Resource-Aware Concurrency & Memory Profile
 
 | Subsystem | Default Concurrency | Memory Budget Target |
 | --- | --- | --- |

@@ -11,7 +11,7 @@ pub struct Database {
 }
 
 impl Database {
-    /// Opens a file-backed SQLite database optimized for a 16 GB local Mac mini (WAL mode, FKs, FTS5).
+    /// Opens a file-backed SQLite database tuned for local desktop workloads (WAL mode, FKs, FTS5).
     pub async fn open_path(path: impl AsRef<Path>) -> DomainResult<Self> {
         let path = path.as_ref();
         if let Some(parent) = path.parent() {

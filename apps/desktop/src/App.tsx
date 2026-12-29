@@ -319,7 +319,7 @@ export default function App() {
             <div className="min-w-0">
               <div className="truncate text-sm font-semibold tracking-tight">AI Sales OS</div>
               <div className="font-mono text-[10px] uppercase tracking-wider text-muted">
-                Local · Mac mini
+                Local Desktop
               </div>
             </div>
           )}
@@ -372,7 +372,7 @@ export default function App() {
                   {paused ? "Global pause" : workers?.running ? "Workers active" : "Preview mode"}
                 </span>
                 <span className="font-mono text-[10px] text-muted tabular-nums">
-                  {health?.memory_budget_gb ?? 16} GB
+                  {health?.memory_pressure ?? "normal"}
                 </span>
               </div>
               <div className="mt-1 font-mono text-[10px] text-muted">

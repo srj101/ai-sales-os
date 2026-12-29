@@ -330,6 +330,83 @@ pub fn parse_linkedin_search_results(
         .collect()
 }
 
+/// Searches public web snippets via Serper for real emails belonging strictly to `@<domain>`
+/// (never guesses or fabricates addresses — reads only emails publicly indexed in search results).
+pub async fn discover_public_emails_via_serper(
+    api_key: &str,
+    domain: &str,
+    person_name: Option<&str>,
+    limit: usize,
+) -> DomainResult<Vec<String>> {
+    let clean_dom = domain.trim().trim_start_matches("www.").to_ascii_lowercase();
+    if api_key.trim().is_empty() || clean_dom.len() < 4 {
+        return Ok(vec![]);
+    }
+    let query = match person_name {
+        Some(name) if !name.trim().is_empty() => {
+            format!("\"{}\" \"@{clean_dom}\"", name.trim())
+        }
+        _ => format!(
+            "\"@{clean_dom}\" (CEO OR Founder OR \"Co-Founder\" OR CTO OR \"Managing Director\" OR \"Head of\" OR Director)"
+        ),
+    };
+    let client = reqwest::Client::builder()
+        .timeout(std::time::Duration::from_secs(12))
+        .build()
+        .map_err(|e| DomainError::Provider(format!("http client error: {e}")))?;
+    let resp = client
+        .post("https://google.serper.dev/search")
+        .header("X-API-KEY", api_key.trim())
+        .json(&serde_json::json!({ "q": query, "num": limit.clamp(1, 8) }))
+        .send()
+        .await
+        .map_err(|e| DomainError::Provider(format!("serper email search failed: {e}")))?;
+    if !resp.status().is_success() {
+        return Ok(vec![]);
+    }
+    let body: serde_json::Value = resp
+        .json()
+        .await
+        .map_err(|e| DomainError::Provider(format!("serper email json error: {e}")))?;
+
+    Ok(extract_domain_emails_from_serper(&body["organic"], &clean_dom))
+}
+
+pub fn extract_domain_emails_from_serper(items: &serde_json::Value, domain: &str) -> Vec<String> {
+    static RE: std::sync::OnceLock<regex::Regex> = std::sync::OnceLock::new();
+    let re = RE.get_or_init(|| {
+        regex::Regex::new(r"(?i)\b[a-z0-9._%+\-]{1,64}@[a-z0-9.\-]{2,120}\.[a-z]{2,12}\b").unwrap()
+    });
+    let dom_lc = domain.trim().trim_start_matches("www.").to_ascii_lowercase();
+    let suffix = format!("@{dom_lc}");
+    let blocked_prefixes = [
+        "noreply", "no-reply", "donotreply", "you", "your", "youremail",
+        "john.doe", "jane.doe", "test", "example", "u003e", "u003c",
+    ];
+    let mut out = Vec::new();
+    for item in items.as_array().cloned().unwrap_or_default() {
+        let blob = format!(
+            "{} {}",
+            item["title"].as_str().unwrap_or(""),
+            item["snippet"].as_str().unwrap_or("")
+        );
+        for cap in re.find_iter(&blob) {
+            let em = cap.as_str().trim().trim_end_matches('.').to_ascii_lowercase();
+            if !em.ends_with(&suffix) {
+                continue;
+            }
+            let local = em.split('@').next().unwrap_or("");
+            if local.len() < 2 || blocked_prefixes.iter().any(|b| local == *b || local.starts_with("u003")) {
+                continue;
+            }
+            if !out.contains(&em) {
+                out.push(em);
+            }
+        }
+    }
+    out
+}
+
 fn parse_search_items(
     value: &serde_json::Value,
     source_type: &str,
@@ -407,5 +484,21 @@ mod tests {
         let north = parse_linkedin_search_results(&organic, Some("Northstar Labs"), Some("northstarlabs.io"));
         assert_eq!(north.len(), 1);
         assert_eq!(north[0].full_name, "Maya Lin");
+    }
+
+    #[test]
+    fn extracts_only_domain_matching_public_emails() {
+        let organic = serde_json::json!([
+            {
+                "title": "Maya Lin Bio - Northstar",
+                "snippet": "Contact Maya directly at maya.lin@northstar.io or press@otherdomain.com or noreply@northstar.io."
+            },
+            {
+                "title": "Team Directory",
+                "snippet": "CEO alex@northstar.io leads product. Ignore u003ealex@northstar.io."
+            }
+        ]);
+        let found = extract_domain_emails_from_serper(&organic, "northstar.io");
+        assert_eq!(found, vec!["maya.lin@northstar.io", "alex@northstar.io"]);
     }
 }

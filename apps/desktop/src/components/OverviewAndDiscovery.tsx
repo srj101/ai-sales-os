@@ -78,7 +78,7 @@ export function OverviewView(props: {
           <div className="mb-3 flex items-center justify-between">
             <span className="flex items-center gap-2 text-xs font-semibold">
               <Activity size={14} className="text-accent" />
-              Worker Supervisor Concurrency (16 GB Mac mini)
+              Worker Supervisor Concurrency
             </span>
             <span className={`rounded border px-2 py-0.5 font-mono text-[10px] ${pressureTone}`}>
               RAM {health?.memory_used_mb ?? "—"} / {health?.memory_total_mb ?? 16384} MB ·{" "}

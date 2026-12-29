@@ -346,18 +346,46 @@ export function ContactsView(props: {
   const [supReason, setSupReason] = useState("unsubscribe");
   const [lastCheck, setLastCheck] = useState<EligibilityCheck | null>(null);
   const [curated, setCurated] = useState<CuratedLead[]>([]);
-  const [viewMode, setViewMode] = useState<"green" | "yellow" | "red" | "all">("green");
+  const [viewMode, setViewMode] = useState<"green" | "yellow" | "linkedin" | "red" | "all">("green");
+  const [basisTarget, setBasisTarget] = useState<CuratedLead | null>(null);
+  const [basisType, setBasisType] = useState("legitimate_interest_b2b");
+  const [basisEvidence, setBasisEvidence] = useState("Documented B2B permission / opt-out included");
+
+  const reloadCurated = () => {
+    api.listCuratedLeads(1500).then(setCurated).catch(() => {});
+  };
 
   useEffect(() => {
-    api.listCuratedLeads(250).then(setCurated).catch(() => {});
+    reloadCurated();
   }, [contacts, suppressions]);
 
   const greenCount = curated.filter((l) => l.signal === "green").length;
   const yellowCount = curated.filter((l) => l.signal === "yellow").length;
+  const linkedinCount = curated.filter((l) => l.signal === "linkedin").length;
   const redCount = curated.filter((l) => l.signal === "red").length;
   const filteredCurated = curated.filter((l) =>
     viewMode === "all" ? true : l.signal === viewMode,
   );
+
+  const handleSaveBasis = async () => {
+    if (!basisTarget?.email || !basisEvidence.trim()) return;
+    try {
+      await api.recordConsent({
+        contactId: basisTarget.contact_id,
+        email: basisTarget.email,
+        jurisdiction: basisTarget.jurisdiction ?? undefined,
+        legalBasis: basisType,
+        evidence: basisEvidence.trim(),
+      });
+      await api.checkContactEligibility(basisTarget.contact_id);
+      onNotify(`Recorded legal basis (${basisType}) for ${basisTarget.email}`);
+      setBasisTarget(null);
+      reloadCurated();
+      await onRefresh();
+    } catch (err) {
+      onNotify(`Failed saving legal basis: ${String(err)}`);
+    }
+  };
 
   const handleAddContact = async () => {
     const targetCompany = companyId || companies[0]?.id;
@@ -474,13 +502,14 @@ export function ContactsView(props: {
         </div>
       </div>
 
-      {/* Curated Green-Signal Ready-to-Email List (auto-verified & compliance-checked in background) */}
+      {/* Curated Contacts & Outreach Readiness List (zero contacts dropped) */}
       <div className="rounded-lg border border-hairline bg-surface p-4 text-xs">
         <div className="flex flex-wrap items-center justify-between gap-2">
           <div>
-            <h3 className="text-sm font-semibold">Curated Ready-to-Email List</h3>
+            <h3 className="text-sm font-semibold">Contacts & Outreach Readiness</h3>
             <p className="mt-0.5 text-muted">
-              Every email is automatically bounce-verified and jurisdiction-checked in the background. Green signals are direct decision-makers with low bounce risk and eligible status.
+              No good contact is ever deleted — every discovered email and LinkedIn profile is kept here.
+              Use <strong>Ready</strong> for US CAN-SPAM / documented-basis emails, <strong>Review</strong> to document a legal basis in 1 click, or <strong>LinkedIn</strong> for direct LinkedIn outreach.
             </p>
           </div>
           <div className="flex flex-wrap gap-1.5 font-mono text-[11px]">
@@ -505,6 +534,16 @@ export function ContactsView(props: {
               ● Review ({yellowCount})
             </button>
             <button
+              onClick={() => setViewMode("linkedin")}
+              className={`rounded-full border px-2.5 py-1 ${
+                viewMode === "linkedin"
+                  ? "border-sky-600 bg-sky-50 font-semibold text-sky-800"
+                  : "border-hairline bg-canvas text-muted"
+              }`}
+            >
+              ● LinkedIn ({linkedinCount})
+            </button>
+            <button
               onClick={() => setViewMode("red")}
               className={`rounded-full border px-2.5 py-1 ${
                 viewMode === "red"
@@ -526,6 +565,42 @@ export function ContactsView(props: {
             </button>
           </div>
         </div>
+
+        {basisTarget && (
+          <div className="mt-3 flex flex-wrap items-center gap-2 rounded border border-amber-300 bg-amber-50 p-2.5 text-[11px]">
+            <span className="font-semibold text-amber-950">
+              Record basis for {basisTarget.email} ({basisTarget.jurisdiction ?? "global"}):
+            </span>
+            <select
+              value={basisType}
+              onChange={(e) => setBasisType(e.target.value)}
+              className="rounded border border-amber-300 bg-white px-2 py-1"
+            >
+              <option value="express_consent">Express consent</option>
+              <option value="implied_consent">Implied / prior relationship</option>
+              <option value="legitimate_interest_b2b">B2B legitimate interest (opt-out)</option>
+              <option value="documented_permission">Written permission</option>
+            </select>
+            <input
+              value={basisEvidence}
+              onChange={(e) => setBasisEvidence(e.target.value)}
+              placeholder="Source / evidence note"
+              className="min-w-[220px] flex-1 rounded border border-amber-300 bg-white px-2 py-1"
+            />
+            <button
+              onClick={handleSaveBasis}
+              className="rounded bg-emerald-700 px-2.5 py-1 font-medium text-white hover:bg-emerald-800"
+            >
+              Save &amp; mark Ready
+            </button>
+            <button
+              onClick={() => setBasisTarget(null)}
+              className="rounded border border-amber-300 bg-white px-2 py-1 text-amber-900"
+            >
+              Cancel
+            </button>
+          </div>
+        )}
 
         <div className="mt-3 overflow-x-auto rounded border border-hairline">
           <table className="w-full text-left text-xs">
@@ -556,9 +631,11 @@ export function ContactsView(props: {
                         className={`inline-flex items-center gap-1 rounded-full px-2 py-0.5 font-mono text-[10px] font-semibold ${
                           l.signal === "green"
                             ? "bg-emerald-50 text-emerald-800"
-                            : l.signal === "red"
-                              ? "bg-red-50 text-red-800"
-                              : "bg-amber-50 text-amber-800"
+                            : l.signal === "linkedin"
+                              ? "bg-sky-50 text-sky-800"
+                              : l.signal === "red"
+                                ? "bg-red-50 text-red-800"
+                                : "bg-amber-50 text-amber-800"
                         }`}
                         title={l.readiness_label}
                       >
@@ -566,12 +643,20 @@ export function ContactsView(props: {
                           className={`h-1.5 w-1.5 rounded-full ${
                             l.signal === "green"
                               ? "bg-emerald-600"
-                              : l.signal === "red"
-                                ? "bg-red-600"
-                                : "bg-amber-500"
+                              : l.signal === "linkedin"
+                                ? "bg-sky-600"
+                                : l.signal === "red"
+                                  ? "bg-red-600"
+                                  : "bg-amber-500"
                           }`}
                         />
-                        {l.signal === "green" ? "READY" : l.signal === "red" ? "BLOCKED" : "REVIEW"}
+                        {l.signal === "green"
+                          ? "READY"
+                          : l.signal === "linkedin"
+                            ? "LINKEDIN"
+                            : l.signal === "red"
+                              ? "BLOCKED"
+                              : "REVIEW"}
                       </span>
                     </td>
                     <td className="px-3 py-2">
@@ -611,12 +696,32 @@ export function ContactsView(props: {
                     </td>
                     <td className="px-3 py-2 text-right">
                       <div className="inline-flex gap-1">
-                        {onDraftForContact && l.signal !== "red" && (
+                        {l.email &&
+                          l.email_status === "verified" &&
+                          l.eligibility_result === "blocked" &&
+                          !l.is_suppressed && (
+                            <button
+                              onClick={() => setBasisTarget(l)}
+                              className="rounded border border-amber-400 bg-amber-50 px-2 py-0.5 text-[10px] font-medium text-amber-900 hover:bg-amber-100"
+                              title="Record documented consent or legal basis so this verified contact moves to Ready"
+                            >
+                              + Basis
+                            </button>
+                          )}
+                        {onDraftForContact && l.email && l.signal !== "red" && (
                           <button
                             onClick={() => onDraftForContact(l.contact_id)}
                             className="rounded bg-accent px-2 py-0.5 text-[10px] font-medium text-white hover:bg-blue-800"
                           >
                             Draft
+                          </button>
+                        )}
+                        {l.linkedin_url && !l.email && (
+                          <button
+                            onClick={() => api.openExternalUrl(l.linkedin_url!)}
+                            className="rounded bg-sky-700 px-2 py-0.5 text-[10px] font-medium text-white hover:bg-sky-800"
+                          >
+                            Open in ↗
                           </button>
                         )}
                         {l.email && (

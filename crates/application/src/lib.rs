@@ -11,8 +11,8 @@ pub use ai_engine::GeneratedEmailDraft;
 pub use database::CuratedLead;
 use database::{AgencyRepo, CompanyRepo, ContactRepo, CrmRepo, Database, EmailRepo, JobRepo, ResearchRepo};
 use discovery::{
-    discover_github_orgs, discover_hn_algolia, discover_osm_overpass, discover_wikidata_companies,
-    next_market_and_industry, parse_xlsx_companies, score_lead_quality, BraveSearchProvider,
+    discover_github_orgs, discover_hn_algolia, discover_osm_overpass, discover_public_emails_via_serper,
+    discover_wikidata_companies, next_market_and_industry, parse_xlsx_companies, score_lead_quality, BraveSearchProvider,
     DiscoveryService, GooglePlacesProvider, GoogleSearchCseProvider, LeadQualityPolicy,
     MarketLocation, PublicJsonFeedProvider, SerperSearchProvider,
 };
@@ -992,7 +992,104 @@ impl AppServices {
                             }
                         }
                     }
-                    // 5) Periodic background IMAP inbox sync every 5 minutes (so replies auto-stop sequences!)
+                    // 5) Periodic background Email Booster: finds public executive emails for companies missing direct emails
+                    if let Some(serper_key) = build_enrichment_config(&sched_db, &sched_secrets, false)
+                        .await
+                        .serper_api_key
+                    {
+                        if let Ok(targets) = ct_repo.list_companies_needing_email_boost(2).await {
+                            let em_repo_b = EmailRepo::new(sched_db.clone());
+                            for (co_id, dom, co_country) in targets {
+                                // Record audit marker once per company so we never spend Serper credits twice
+                                let _ = sched_db
+                                    .log_audit(
+                                        "email_boost_ran",
+                                        Some("company"),
+                                        Some(&co_id),
+                                        Some(serde_json::json!({ "domain": dom })),
+                                    )
+                                    .await;
+                                // Query public emails matching @<domain>
+                                let mut found_emails = discover_public_emails_via_serper(&serper_key, &dom, None, 6)
+                                    .await
+                                    .unwrap_or_default();
+                                // Also check up to 2 email-less decision-makers on this company
+                                let existing_contacts = ct_repo.list(Some(&co_id), 10).await.unwrap_or_default();
+                                let named_no_email: Vec<Contact> = existing_contacts
+                                    .iter()
+                                    .filter(|c| {
+                                        c.email.as_deref().unwrap_or("").trim().is_empty()
+                                            && c.full_name.as_deref().unwrap_or("").split_whitespace().count() >= 2
+                                    })
+                                    .take(2)
+                                    .cloned()
+                                    .collect();
+                                for person in &named_no_email {
+                                    if let Some(ref pname) = person.full_name {
+                                        if let Ok(pe) =
+                                            discover_public_emails_via_serper(&serper_key, &dom, Some(pname), 3).await
+                                        {
+                                            for e in pe {
+                                                if !found_emails.contains(&e) {
+                                                    found_emails.push(e);
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                                for em in found_emails {
+                                    if crawler::is_role_based_email(&em)
+                                        || em_repo_b.find_contact_id_by_email(&em).await.ok().flatten().is_some()
+                                    {
+                                        continue;
+                                    }
+                                    // Attach to matching existing email-less decision-maker when possible
+                                    let matched_person = named_no_email.iter().find(|p| {
+                                        p.full_name
+                                            .as_deref()
+                                            .and_then(|n| crawler::match_email_to_person(n, std::slice::from_ref(&em)))
+                                            .is_some()
+                                    });
+                                    let target_contact_id = if let Some(person) = matched_person {
+                                        let _ = ct_repo.attach_email_if_missing(&person.id, &em).await;
+                                        person.id.clone()
+                                    } else {
+                                        let nid = new_id();
+                                        let ts = now_iso();
+                                        let new_ct = Contact {
+                                            id: nid.clone(),
+                                            company_id: co_id.clone(),
+                                            first_name: None,
+                                            last_name: None,
+                                            full_name: Some(em.split('@').next().unwrap_or("Contact").to_string()),
+                                            job_title: Some("Public Executive Email".into()),
+                                            seniority: Some("individual".into()),
+                                            email: Some(em.clone()),
+                                            email_status: Some("unverified".into()),
+                                            phone: None,
+                                            linkedin_url: None,
+                                            country: co_country.clone(),
+                                            created_at: ts.clone(),
+                                            updated_at: ts,
+                                        };
+                                        let _ = ct_repo.create(&new_ct).await;
+                                        nid
+                                    };
+                                    let v_idem = format!("verify:{target_contact_id}:{}", em.to_ascii_lowercase());
+                                    let _ = sched_sup
+                                        .enqueue(
+                                            job_types::JOB_VERIFICATION,
+                                            serde_json::json!({ "contact_id": target_contact_id, "email": em }),
+                                            4,
+                                            3,
+                                            Some(&v_idem),
+                                        )
+                                        .await;
+                                }
+                            }
+                        }
+                    }
+                    // 6) Periodic background IMAP inbox sync every 5 minutes (so replies auto-stop sequences!)
                     let inbox_bucket = chrono::Utc::now().timestamp().max(0) as u64 / 300;
                     if inbox_bucket > last_inbox_bucket {
                         last_inbox_bucket = inbox_bucket;

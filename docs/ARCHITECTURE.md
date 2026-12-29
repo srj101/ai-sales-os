@@ -60,6 +60,6 @@
 
 1. App launches -> loads `AppPaths` -> opens SQLite WAL pool -> runs migrations.
 2. `JobSupervisor::start()` recovers any `running` / expired-lease jobs back to `queued` (or `reconciliation_required` for ambiguous email sends).
-3. Bounded Tokio worker loops run under `Semaphore` concurrency limits matching the 16 GB RAM budget.
+3. Bounded Tokio worker loops run under `Semaphore` concurrency limits tuned for responsive local desktop execution.
 4. User closes app -> `CancellationToken` cancels new work -> in-flight safe ops finish within shutdown window -> running jobs transition to `paused` and leases clear -> SQLite checkpoints & closes cleanly.
 5. No LaunchAgent or background process persists after exit.

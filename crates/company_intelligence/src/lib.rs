@@ -1,7 +1,7 @@
 use ai_engine::OpenAiCompatibleProvider;
 use crawler::{is_role_based_email, match_email_to_person, WebCrawler};
 use database::{AgencyRepo, CompanyRepo, ContactRepo, Database, EmailRepo, ResearchRepo};
-use discovery::discover_decision_makers_via_serper;
+use discovery::{discover_decision_makers_via_serper, discover_public_emails_via_serper};
 use domain::{
     new_id, now_iso, Company, Contact, DomainResult, EvidenceType, LlmProvider, LlmRequest,
     Opportunity, ResearchEvidence, ResearchReport,
@@ -487,6 +487,35 @@ impl CompanyIntelligenceService {
 
         // Always keep personal/direct emails strictly ahead of generic info@/hello@/sales@ mailboxes
         emails.sort_by_key(|e| is_role_based_email(e));
+
+        // If no direct personal email was found on the company site itself, use permitted Serper
+        // public web search to find publicly published executive/personal emails on @<domain>.
+        let has_direct_yet = emails.iter().any(|e| !is_role_based_email(e));
+        if !has_direct_yet {
+            if let (Some(ref serper_key), Some(ref dom)) = (&cfg.serper_api_key, &company.primary_domain) {
+                if let Ok(web_emails) = discover_public_emails_via_serper(serper_key, dom, None, 6).await {
+                    for e in web_emails {
+                        if !emails.contains(&e) {
+                            emails.push(e);
+                        }
+                    }
+                }
+                // Targeted lookup for top 2 discovered named decision-makers (zero guessing)
+                for person in people.iter().take(2) {
+                    if let Ok(person_emails) =
+                        discover_public_emails_via_serper(serper_key, dom, Some(&person.name), 4).await
+                    {
+                        for e in person_emails {
+                            if !emails.contains(&e) {
+                                emails.push(e);
+                            }
+                        }
+                    }
+                }
+                emails.sort_by_key(|e| is_role_based_email(e));
+            }
+        }
+
         let direct_emails: Vec<String> = emails
             .iter()
             .filter(|e| !is_role_based_email(e))

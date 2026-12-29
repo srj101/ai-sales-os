@@ -58,7 +58,7 @@ pub struct WorkerConfig {
 }
 
 impl Default for WorkerConfig {
-    /// Polite, rate-limit-friendly defaults tuned for 16 GB Apple M-series Pro Mac mini.
+    /// Polite, rate-limit-friendly defaults tuned for local desktop execution.
     /// Low concurrency avoids HTTP 403/429 blocks and keeps RAM cool.
     fn default() -> Self {
         Self {

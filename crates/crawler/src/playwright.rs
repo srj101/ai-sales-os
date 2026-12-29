@@ -7,7 +7,7 @@ use std::time::Duration;
 use tokio::sync::Semaphore;
 
 /// Optional single-instance Playwright sidecar wrapper for permitted dynamic pages.
-/// Enforces concurrency = 1 (memory-safe on 16 GB Mac mini), SSRF URL validation, and strict timeout.
+/// Enforces concurrency = 1 (bounded memory footprint), SSRF URL validation, and strict timeout.
 #[derive(Clone)]
 pub struct PlaywrightSidecar {
     permit: Arc<Semaphore>,

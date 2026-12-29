@@ -87,7 +87,7 @@ impl Default for AppConfig {
     fn default() -> Self {
         Self {
             workers: WorkerConfig::default(),
-            local_ai_enabled: false, // Off by default on 16 GB Mac mini
+            local_ai_enabled: false, // Optional local inference, off by default
             memory_budget_gb: 16.0,
         }
     }
