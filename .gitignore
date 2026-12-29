@@ -1,0 +1,40 @@
+# Rust build artifacts
+/target
+Cargo.lock.bak
+
+# Node / Frontend
+node_modules/
+apps/desktop/dist/
+apps/desktop/node_modules/
+*.local
+
+# Tauri build outputs
+apps/desktop/src-tauri/target/
+apps/desktop/src-tauri/gen/
+
+# Local runtime data & SQLite files
+*.sqlite
+*.sqlite-wal
+*.sqlite-shm
+*.db
+.data/
+runtime/
+
+# Secrets & environment
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+
+# macOS
+.DS_Store
+._*
+.AppleDouble
+.LSOverride
+
+# IDE / editors
+.vscode/
+.idea/
+*.swp
+*.swo
