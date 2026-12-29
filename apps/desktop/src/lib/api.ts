@@ -8,6 +8,7 @@ import type {
   CampaignMetric,
   Company,
   Contact,
+  ContactExportResult,
   ContentCheckResult,
   CuratedLead,
   DashboardSummary,
@@ -21,6 +22,8 @@ import type {
   EmailAccount,
   EmailTemplate,
   EmailThread,
+  EspSyncConfig,
+  EspSyncResult,
   GeneratedEmailDraft,
   InboundMessage,
   Job,
@@ -378,4 +381,36 @@ export const api = {
   }) => invoke<void>("update_service", payload),
   saveDiscoveryApiKey: (sourceType: string, name: string, apiKey: string) =>
     invoke<DiscoverySource>("save_discovery_api_key", { sourceType, name, apiKey }),
+
+  // Export & External ESP Sync
+  exportContactsCsv: (segment: string, format: string, includeSuppressed = false) =>
+    invoke<ContactExportResult>("export_contacts_csv", {
+      segment,
+      format,
+      includeSuppressed,
+    }),
+  getEspSyncConfig: () =>
+    call<EspSyncConfig>("get_esp_sync_config", undefined, {
+      mailchimp_configured: false,
+      mailchimp_list_id: null,
+      sendpulse_configured: false,
+      sendpulse_book_id: null,
+      webhook_configured: false,
+      webhook_url: null,
+    }),
+  saveEspSyncConfig: (payload: {
+    mailchimpApiKey?: string;
+    mailchimpListId?: string;
+    sendpulseClientId?: string;
+    sendpulseClientSecret?: string;
+    sendpulseBookId?: string;
+    webhookUrl?: string;
+    webhookToken?: string;
+  }) => invoke<EspSyncConfig>("save_esp_sync_config", payload),
+  syncContactsToMailchimp: (segment: string, tag?: string) =>
+    invoke<EspSyncResult>("sync_contacts_to_mailchimp", { segment, tag: tag ?? null }),
+  syncContactsToSendpulse: (segment: string) =>
+    invoke<EspSyncResult>("sync_contacts_to_sendpulse", { segment }),
+  syncContactsToWebhook: (segment: string) =>
+    invoke<EspSyncResult>("sync_contacts_to_webhook", { segment }),
 };

@@ -1,11 +1,13 @@
 import { useEffect, useState } from "react";
-import { CheckCircle2, Search, ShieldAlert, UserPlus } from "lucide-react";
+import { CheckCircle2, Download, Search, Send, ShieldAlert, UploadCloud, UserPlus } from "lucide-react";
 import { api } from "../lib/api";
 import type {
   Company,
   Contact,
   CuratedLead,
   EligibilityCheck,
+  EspSyncConfig,
+  EspSyncResult,
   Opportunity,
   ResearchEvidence,
   ResearchReport,
@@ -350,6 +352,20 @@ export function ContactsView(props: {
   const [basisTarget, setBasisTarget] = useState<CuratedLead | null>(null);
   const [basisType, setBasisType] = useState("legitimate_interest_b2b");
   const [basisEvidence, setBasisEvidence] = useState("Documented B2B permission / opt-out included");
+  const [exportFormat, setExportFormat] = useState<"standard" | "mailchimp" | "sendpulse">("standard");
+  const [includeSuppressedExport, setIncludeSuppressedExport] = useState(false);
+  const [syncOpen, setSyncOpen] = useState(false);
+  const [espConfig, setEspConfig] = useState<EspSyncConfig | null>(null);
+  const [mcApiKey, setMcApiKey] = useState("");
+  const [mcListId, setMcListId] = useState("");
+  const [mcTag, setMcTag] = useState("ai-sales-os");
+  const [spClientId, setSpClientId] = useState("");
+  const [spClientSecret, setSpClientSecret] = useState("");
+  const [spBookId, setSpBookId] = useState("");
+  const [whUrl, setWhUrl] = useState("");
+  const [whToken, setWhToken] = useState("");
+  const [syncBusy, setSyncBusy] = useState<string | null>(null);
+  const [lastSync, setLastSync] = useState<EspSyncResult | null>(null);
 
   const reloadCurated = () => {
     api.listCuratedLeads(1500).then(setCurated).catch(() => {});
@@ -358,6 +374,82 @@ export function ContactsView(props: {
   useEffect(() => {
     reloadCurated();
   }, [contacts, suppressions]);
+
+  useEffect(() => {
+    if (!syncOpen) return;
+    api.getEspSyncConfig().then((cfg) => {
+      setEspConfig(cfg);
+      setMcListId(cfg.mailchimp_list_id ?? "");
+      setSpBookId(cfg.sendpulse_book_id ?? "");
+      setWhUrl(cfg.webhook_url ?? "");
+    }).catch(() => {});
+  }, [syncOpen]);
+
+  const handleExportCsv = async (segmentOverride?: string) => {
+    const seg = segmentOverride ?? viewMode;
+    try {
+      const res = await api.exportContactsCsv(seg, exportFormat, includeSuppressedExport);
+      const blob = new Blob([res.csv], { type: "text/csv;charset=utf-8;" });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement("a");
+      a.href = url;
+      a.download = res.filename;
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      URL.revokeObjectURL(url);
+      onNotify(`Exported ${res.row_count} contacts (${exportFormat}) → ${res.filename}`);
+    } catch (err) {
+      onNotify(`Export failed: ${String(err)}`);
+    }
+  };
+
+  const handleSaveEsp = async () => {
+    setSyncBusy("save");
+    try {
+      const cfg = await api.saveEspSyncConfig({
+        mailchimpApiKey: mcApiKey || undefined,
+        mailchimpListId: mcListId,
+        sendpulseClientId: spClientId || undefined,
+        sendpulseClientSecret: spClientSecret || undefined,
+        sendpulseBookId: spBookId,
+        webhookUrl: whUrl,
+        webhookToken: whToken || undefined,
+      });
+      setEspConfig(cfg);
+      setMcApiKey("");
+      setSpClientId("");
+      setSpClientSecret("");
+      setWhToken("");
+      onNotify("Email provider credentials saved securely in macOS Keychain.");
+    } catch (err) {
+      onNotify(`Failed saving sync settings: ${String(err)}`);
+    } finally {
+      setSyncBusy(null);
+    }
+  };
+
+  const handleRunSync = async (provider: "mailchimp" | "sendpulse" | "webhook") => {
+    setSyncBusy(provider);
+    setLastSync(null);
+    try {
+      const seg = viewMode;
+      const res =
+        provider === "mailchimp"
+          ? await api.syncContactsToMailchimp(seg, mcTag)
+          : provider === "sendpulse"
+            ? await api.syncContactsToSendpulse(seg)
+            : await api.syncContactsToWebhook(seg);
+      setLastSync(res);
+      onNotify(
+        `${res.provider}: synced ${res.synced}/${res.attempted} (${res.failed} failed, ${res.skipped} skipped).`,
+      );
+    } catch (err) {
+      onNotify(`Sync failed: ${String(err)}`);
+    } finally {
+      setSyncBusy(null);
+    }
+  };
 
   const greenCount = curated.filter((l) => l.signal === "green").length;
   const yellowCount = curated.filter((l) => l.signal === "yellow").length;
@@ -565,6 +657,184 @@ export function ContactsView(props: {
             </button>
           </div>
         </div>
+
+        {/* Export CSV & External ESP Sync Bar */}
+        <div className="mt-3 flex flex-wrap items-center justify-between gap-2 rounded border border-hairline bg-canvas px-3 py-2 text-[11px]">
+          <div className="flex flex-wrap items-center gap-2">
+            <span className="font-semibold text-ink">Export ({viewMode.toUpperCase()}):</span>
+            <select
+              value={exportFormat}
+              onChange={(e) => setExportFormat(e.target.value as "standard" | "mailchimp" | "sendpulse")}
+              className="rounded border border-hairline bg-surface px-2 py-1"
+            >
+              <option value="standard">Full CSV (all fields)</option>
+              <option value="mailchimp">Mailchimp CSV</option>
+              <option value="sendpulse">SendPulse CSV</option>
+            </select>
+            <label className="inline-flex items-center gap-1 text-muted">
+              <input
+                type="checkbox"
+                checked={includeSuppressedExport}
+                onChange={(e) => setIncludeSuppressedExport(e.target.checked)}
+              />
+              incl. suppressed
+            </label>
+            <button
+              onClick={() => handleExportCsv()}
+              className="inline-flex items-center gap-1 rounded bg-accent px-2.5 py-1 font-medium text-white hover:bg-blue-800"
+            >
+              <Download size={12} /> Export tab
+            </button>
+            <button
+              onClick={() => handleExportCsv("all")}
+              className="inline-flex items-center gap-1 rounded border border-hairline bg-surface px-2.5 py-1 font-medium hover:border-accent hover:text-accent"
+            >
+              <Download size={12} /> Export ALL ({curated.length})
+            </button>
+          </div>
+          <button
+            onClick={() => setSyncOpen((v) => !v)}
+            className={`inline-flex items-center gap-1 rounded border px-2.5 py-1 font-medium ${
+              syncOpen
+                ? "border-accent bg-blue-50 text-accent"
+                : "border-hairline bg-surface hover:border-accent hover:text-accent"
+            }`}
+          >
+            <UploadCloud size={12} /> Sync Mailchimp / SendPulse / Webhook
+          </button>
+        </div>
+
+        {syncOpen && (
+          <div className="mt-2 space-y-3 rounded border border-hairline bg-canvas p-3 text-[11px]">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="text-muted">
+                Keys are stored strictly in macOS Keychain. Sync automatically excludes suppressed &amp; invalid emails and uses the currently selected tab (<strong>{viewMode.toUpperCase()}</strong>).
+              </div>
+              <button
+                onClick={handleSaveEsp}
+                disabled={syncBusy === "save"}
+                className="rounded bg-ink px-2.5 py-1 font-medium text-white hover:opacity-90 disabled:opacity-50"
+              >
+                {syncBusy === "save" ? "Saving..." : "Save credentials"}
+              </button>
+            </div>
+            <div className="grid grid-cols-1 gap-3 lg:grid-cols-3">
+              {/* Mailchimp */}
+              <div className="space-y-1.5 rounded border border-hairline bg-surface p-2.5">
+                <div className="flex items-center justify-between font-semibold">
+                  <span>Mailchimp</span>
+                  <span className={`font-mono text-[10px] ${espConfig?.mailchimp_configured ? "text-emerald-700" : "text-muted"}`}>
+                    {espConfig?.mailchimp_configured ? "● ready" : "not set"}
+                  </span>
+                </div>
+                <input
+                  type="password"
+                  value={mcApiKey}
+                  onChange={(e) => setMcApiKey(e.target.value)}
+                  placeholder="API Key (ends in -us21)"
+                  className="w-full rounded border border-hairline bg-canvas px-2 py-1"
+                />
+                <input
+                  value={mcListId}
+                  onChange={(e) => setMcListId(e.target.value)}
+                  placeholder="Audience / List ID"
+                  className="w-full rounded border border-hairline bg-canvas px-2 py-1"
+                />
+                <input
+                  value={mcTag}
+                  onChange={(e) => setMcTag(e.target.value)}
+                  placeholder="Tag (default: ai-sales-os)"
+                  className="w-full rounded border border-hairline bg-canvas px-2 py-1"
+                />
+                <button
+                  onClick={() => handleRunSync("mailchimp")}
+                  disabled={!espConfig?.mailchimp_configured || syncBusy !== null}
+                  className="inline-flex w-full items-center justify-center gap-1 rounded bg-amber-600 px-2 py-1 font-medium text-white hover:bg-amber-700 disabled:opacity-40"
+                >
+                  <Send size={11} /> {syncBusy === "mailchimp" ? "Syncing..." : `Sync ${viewMode} to Mailchimp`}
+                </button>
+              </div>
+
+              {/* SendPulse */}
+              <div className="space-y-1.5 rounded border border-hairline bg-surface p-2.5">
+                <div className="flex items-center justify-between font-semibold">
+                  <span>SendPulse</span>
+                  <span className={`font-mono text-[10px] ${espConfig?.sendpulse_configured ? "text-emerald-700" : "text-muted"}`}>
+                    {espConfig?.sendpulse_configured ? "● ready" : "not set"}
+                  </span>
+                </div>
+                <input
+                  type="password"
+                  value={spClientId}
+                  onChange={(e) => setSpClientId(e.target.value)}
+                  placeholder="REST Client ID"
+                  className="w-full rounded border border-hairline bg-canvas px-2 py-1"
+                />
+                <input
+                  type="password"
+                  value={spClientSecret}
+                  onChange={(e) => setSpClientSecret(e.target.value)}
+                  placeholder="REST Client Secret"
+                  className="w-full rounded border border-hairline bg-canvas px-2 py-1"
+                />
+                <input
+                  value={spBookId}
+                  onChange={(e) => setSpBookId(e.target.value)}
+                  placeholder="Address Book ID"
+                  className="w-full rounded border border-hairline bg-canvas px-2 py-1"
+                />
+                <button
+                  onClick={() => handleRunSync("sendpulse")}
+                  disabled={!espConfig?.sendpulse_configured || syncBusy !== null}
+                  className="inline-flex w-full items-center justify-center gap-1 rounded bg-teal-700 px-2 py-1 font-medium text-white hover:bg-teal-800 disabled:opacity-40"
+                >
+                  <Send size={11} /> {syncBusy === "sendpulse" ? "Syncing..." : `Sync ${viewMode} to SendPulse`}
+                </button>
+              </div>
+
+              {/* Generic Webhook */}
+              <div className="space-y-1.5 rounded border border-hairline bg-surface p-2.5">
+                <div className="flex items-center justify-between font-semibold">
+                  <span>Webhook (Brevo / Instantly / Zapier / n8n)</span>
+                  <span className={`font-mono text-[10px] ${espConfig?.webhook_configured ? "text-emerald-700" : "text-muted"}`}>
+                    {espConfig?.webhook_configured ? "● ready" : "not set"}
+                  </span>
+                </div>
+                <input
+                  value={whUrl}
+                  onChange={(e) => setWhUrl(e.target.value)}
+                  placeholder="https://hooks.zapier.com/..."
+                  className="w-full rounded border border-hairline bg-canvas px-2 py-1"
+                />
+                <input
+                  type="password"
+                  value={whToken}
+                  onChange={(e) => setWhToken(e.target.value)}
+                  placeholder="Optional Bearer token"
+                  className="w-full rounded border border-hairline bg-canvas px-2 py-1"
+                />
+                <div className="text-[10px] text-muted">
+                  POSTs JSON array of contacts with full dossier fields.
+                </div>
+                <button
+                  onClick={() => handleRunSync("webhook")}
+                  disabled={!espConfig?.webhook_configured || syncBusy !== null}
+                  className="inline-flex w-full items-center justify-center gap-1 rounded bg-accent px-2 py-1 font-medium text-white hover:bg-blue-800 disabled:opacity-40"
+                >
+                  <Send size={11} /> {syncBusy === "webhook" ? "Sending..." : `Push ${viewMode} to Webhook`}
+                </button>
+              </div>
+            </div>
+            {lastSync && (
+              <div className="rounded border border-hairline bg-surface p-2 font-mono text-[10px]">
+                <strong>{lastSync.provider}</strong>: synced {lastSync.synced} / {lastSync.attempted} · failed {lastSync.failed} · skipped {lastSync.skipped}
+                {lastSync.errors.length > 0 && (
+                  <div className="mt-1 text-red-700">{lastSync.errors.join(" | ")}</div>
+                )}
+              </div>
+            )}
+          </div>
+        )}
 
         {basisTarget && (
           <div className="mt-3 flex flex-wrap items-center gap-2 rounded border border-amber-300 bg-amber-50 p-2.5 text-[11px]">

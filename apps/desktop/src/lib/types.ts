@@ -220,6 +220,31 @@ export interface CuratedLead {
   readiness_label: string;
 }
 
+export interface ContactExportResult {
+  path: string;
+  filename: string;
+  row_count: number;
+  csv: string;
+}
+
+export interface EspSyncConfig {
+  mailchimp_configured: boolean;
+  mailchimp_list_id: string | null;
+  sendpulse_configured: boolean;
+  sendpulse_book_id: string | null;
+  webhook_configured: boolean;
+  webhook_url: string | null;
+}
+
+export interface EspSyncResult {
+  provider: string;
+  attempted: number;
+  synced: number;
+  failed: number;
+  skipped: number;
+  errors: string[];
+}
+
 export interface EligibilityCheck {
   id: string;
   contact_id: string;

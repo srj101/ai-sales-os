@@ -38,6 +38,17 @@ pub struct CuratedLead {
     pub readiness_label: String,
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct EnrichmentTarget {
+    pub company_id: String,
+    pub company_name: String,
+    pub primary_domain: String,
+    pub country: Option<String>,
+    pub attempt_number: i64,
+    pub pain_point: Option<String>,
+    pub pitch_summary: Option<String>,
+}
+
 #[derive(Clone)]
 pub struct ContactRepo {
     db: Database,
@@ -168,6 +179,170 @@ impl ContactRepo {
         .await
         .map_err(map_sqlx_err)?;
         Ok(())
+    }
+
+    pub async fn update_contact_missing_details(
+        &self,
+        contact_id: &str,
+        job_title: Option<&str>,
+        phone: Option<&str>,
+    ) -> DomainResult<()> {
+        let now = now_iso();
+        if let Some(title) = job_title.map(str::trim).filter(|s| !s.is_empty()) {
+            sqlx::query(
+                "UPDATE contacts SET job_title = ?, updated_at = ?
+                 WHERE id = ? AND (job_title IS NULL OR TRIM(job_title) = '' OR LOWER(job_title) LIKE '%public executive email%')",
+            )
+            .bind(title)
+            .bind(&now)
+            .bind(contact_id)
+            .execute(self.db.pool())
+            .await
+            .map_err(map_sqlx_err)?;
+        }
+        if let Some(ph) = phone.map(str::trim).filter(|s| !s.is_empty()) {
+            sqlx::query(
+                "UPDATE contacts SET phone = ?, updated_at = ?
+                 WHERE id = ? AND (phone IS NULL OR TRIM(phone) = '')",
+            )
+            .bind(ph)
+            .bind(&now)
+            .bind(contact_id)
+            .execute(self.db.pool())
+            .await
+            .map_err(map_sqlx_err)?;
+        }
+        Ok(())
+    }
+
+    pub async fn update_company_missing_details(
+        &self,
+        company_id: &str,
+        phone: Option<&str>,
+        pain_point: Option<&str>,
+        pitch_summary: Option<&str>,
+    ) -> DomainResult<()> {
+        let now = now_iso();
+        if let Some(ph) = phone.map(str::trim).filter(|s| !s.is_empty()) {
+            sqlx::query(
+                "UPDATE companies SET phone = ?, updated_at = ?
+                 WHERE id = ? AND (phone IS NULL OR TRIM(phone) = '')",
+            )
+            .bind(ph)
+            .bind(&now)
+            .bind(company_id)
+            .execute(self.db.pool())
+            .await
+            .map_err(map_sqlx_err)?;
+        }
+        if let Some(pp) = pain_point.map(str::trim).filter(|s| s.len() >= 12) {
+            sqlx::query(
+                "UPDATE companies SET pain_point = ?, updated_at = ?
+                 WHERE id = ? AND (pain_point IS NULL OR TRIM(pain_point) = '')",
+            )
+            .bind(pp)
+            .bind(&now)
+            .bind(company_id)
+            .execute(self.db.pool())
+            .await
+            .map_err(map_sqlx_err)?;
+        }
+        if let Some(ps) = pitch_summary.map(str::trim).filter(|s| s.len() >= 12) {
+            sqlx::query(
+                "UPDATE companies SET pitch_summary = ?, updated_at = ?
+                 WHERE id = ? AND (pitch_summary IS NULL OR TRIM(pitch_summary) = '')",
+            )
+            .bind(ps)
+            .bind(&now)
+            .bind(company_id)
+            .execute(self.db.pool())
+            .await
+            .map_err(map_sqlx_err)?;
+        }
+        Ok(())
+    }
+
+    /// Selects LinkedIn-only, Review (generic/catch-all/unverified), and Blocked (invalid/bounced)
+    /// companies for the multi-attempt Background AI Enrichment Agent.
+    /// Spaces retries: attempt 1 immediate, attempt 2 after 6h, attempt 3 after 24h (max 3 attempts).
+    pub async fn list_enrichment_agent_targets(
+        &self,
+        limit: i64,
+    ) -> DomainResult<Vec<EnrichmentTarget>> {
+        let rows = sqlx::query(
+            "SELECT
+                co.id AS company_id,
+                co.name AS company_name,
+                co.primary_domain AS primary_domain,
+                co.country AS country,
+                co.pain_point AS pain_point,
+                co.pitch_summary AS pitch_summary,
+                (
+                    SELECT COUNT(*) FROM audit_logs a
+                    WHERE a.action = 'ai_enrichment_agent_ran' AND a.entity_id = co.id
+                ) AS prev_attempts,
+                (
+                    SELECT MAX(a.created_at) FROM audit_logs a
+                    WHERE a.action = 'ai_enrichment_agent_ran' AND a.entity_id = co.id
+                ) AS last_attempt_at
+             FROM companies co
+             WHERE co.primary_domain IS NOT NULL AND TRIM(co.primary_domain) != ''
+               AND co.source_status != 'low_fit'
+               AND EXISTS (
+                   SELECT 1 FROM contacts ct
+                   WHERE ct.company_id = co.id
+                     AND NOT EXISTS (
+                         SELECT 1 FROM suppressions s
+                         WHERE s.email_normalized = LOWER(TRIM(COALESCE(ct.email, '')))
+                     )
+                     AND (
+                         (ct.email IS NULL OR TRIM(ct.email) = '')
+                         OR ct.email_status IN ('invalid', 'disposable', 'risky_catch_all', 'unverified')
+                         OR LOWER(ct.email) LIKE 'info@%'
+                         OR LOWER(ct.email) LIKE 'contact@%'
+                         OR LOWER(ct.email) LIKE 'hello@%'
+                         OR LOWER(ct.email) LIKE 'sales@%'
+                         OR LOWER(ct.email) LIKE 'support@%'
+                     )
+               )
+             ORDER BY prev_attempts ASC, co.lead_score DESC
+             LIMIT ?",
+        )
+        .bind(limit * 8)
+        .fetch_all(self.db.pool())
+        .await
+        .map_err(map_sqlx_err)?;
+
+        let now = chrono::Utc::now();
+        let mut out = Vec::new();
+        for r in &rows {
+            let prev: i64 = r.get("prev_attempts");
+            if prev >= 3 {
+                continue;
+            }
+            let last_at: Option<String> = r.get("last_attempt_at");
+            if let Some(ref ts) = last_at {
+                if let Ok(parsed) = chrono::DateTime::parse_from_rfc3339(ts) {
+                    let wait_hours = if prev == 1 { 6 } else { 24 };
+                    if (now - parsed.with_timezone(&chrono::Utc)).num_hours() < wait_hours {
+                        continue;
+                    }
+                }
+            }
+            out.push(EnrichmentTarget {
+                company_id: r.get("company_id"),
+                company_name: r.get("company_name"),
+                primary_domain: r.get("primary_domain"),
+                country: r.get("country"),
+                attempt_number: prev + 1,
+                pain_point: r.get("pain_point"),
+                pitch_summary: r.get("pitch_summary"),
+            });
+            if out.len() as i64 >= limit {
+                break;
+            }
+        }
+        Ok(out)
     }
 
     pub async fn list_companies_needing_email_boost(

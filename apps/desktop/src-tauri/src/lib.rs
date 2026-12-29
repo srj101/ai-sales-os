@@ -149,6 +149,13 @@ pub fn run() {
             commands::system::update_service,
             commands::system::open_external_url,
             commands::system::backup_database_now,
+            // Export & External ESP Sync
+            commands::export::export_contacts_csv,
+            commands::export::get_esp_sync_config,
+            commands::export::save_esp_sync_config,
+            commands::export::sync_contacts_to_mailchimp,
+            commands::export::sync_contacts_to_sendpulse,
+            commands::export::sync_contacts_to_webhook,
         ])
         .build(tauri::generate_context!())
         .expect("error building AI Sales OS Tauri app");
