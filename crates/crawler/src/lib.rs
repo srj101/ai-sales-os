@@ -1,5 +1,7 @@
+pub mod extract;
 pub mod playwright;
 
+pub use extract::*;
 pub use playwright::*;
 
 use domain::{DomainError, DomainResult};
@@ -15,6 +17,11 @@ pub struct CrawledPage {
     pub meta_description: Option<String>,
     pub text_content: String,
     pub emails_found: Vec<String>,
+    pub phones_found: Vec<String>,
+    pub tech_signals: Vec<String>,
+    pub growth_signals: Vec<String>,
+    pub decision_makers: Vec<(String, String)>,
+    pub subpage_urls: Vec<String>,
     pub links: Vec<String>,
 }
 
@@ -140,12 +147,23 @@ pub fn extract_html(url: &str, html: &str) -> CrawledPage {
         })
         .unwrap_or_default();
 
+    let emails_found = extract_clean_emails(&text_content, &emails_found);
+    let phones_found = extract_clean_phones(html, &text_content);
+    let (tech_signals, growth_signals) = detect_tech_and_growth(html, &text_content);
+    let decision_makers = extract_json_ld_people(html);
+    let subpage_urls = pick_relevant_subpages(url, &links);
+
     CrawledPage {
         url: url.to_string(),
         title,
         meta_description,
         text_content,
         emails_found,
+        phones_found,
+        tech_signals,
+        growth_signals,
+        decision_makers,
+        subpage_urls,
         links,
     }
 }

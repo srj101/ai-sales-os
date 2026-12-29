@@ -16,8 +16,8 @@ impl ContactRepo {
         sqlx::query(
             "INSERT INTO contacts (
                 id, company_id, first_name, last_name, full_name, job_title, seniority,
-                email, email_status, linkedin_url, country, created_at, updated_at
-             ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                email, email_status, phone, linkedin_url, country, created_at, updated_at
+             ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
         )
         .bind(&contact.id)
         .bind(&contact.company_id)
@@ -28,6 +28,7 @@ impl ContactRepo {
         .bind(&contact.seniority)
         .bind(&contact.email)
         .bind(&contact.email_status)
+        .bind(&contact.phone)
         .bind(&contact.linkedin_url)
         .bind(&contact.country)
         .bind(&contact.created_at)
@@ -126,6 +127,7 @@ fn row_to_contact(r: &sqlx::sqlite::SqliteRow) -> Contact {
         seniority: r.get("seniority"),
         email: r.get("email"),
         email_status: r.get("email_status"),
+        phone: r.get("phone"),
         linkedin_url: r.get("linkedin_url"),
         country: r.get("country"),
         created_at: r.get("created_at"),

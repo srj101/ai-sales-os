@@ -1009,6 +1009,7 @@ impl AppServices {
             seniority: None,
             email,
             email_status: Some("unverified".into()),
+            phone: None,
             linkedin_url: None,
             country,
             created_at: now.clone(),

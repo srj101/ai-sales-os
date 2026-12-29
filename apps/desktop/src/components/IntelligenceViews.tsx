@@ -20,13 +20,18 @@ export function CompaniesView(props: {
 }) {
   const { companies, searchQuery, onSearchChange, onRefresh, onNotify } = props;
   const [selected, setSelected] = useState<Company | null>(null);
+  const [companyContacts, setCompanyContacts] = useState<Contact[]>([]);
   const [report, setReport] = useState<ResearchReport | null>(null);
   const [evidence, setEvidence] = useState<ResearchEvidence[]>([]);
 
   const inspectCompany = async (c: Company) => {
     setSelected(c);
-    const r = await api.getResearchReport(c.id);
+    const [r, ct] = await Promise.all([
+      api.getResearchReport(c.id),
+      api.listContacts(c.id),
+    ]);
     setReport(r);
+    setCompanyContacts(ct);
     if (r) {
       setEvidence(await api.listResearchEvidence(r.id));
     } else {
@@ -51,18 +56,19 @@ export function CompaniesView(props: {
           <table className="w-full text-left text-xs">
             <thead className="border-b border-hairline bg-canvas text-[11px] font-medium text-muted">
               <tr>
-                <th className="px-3.5 py-2.5">Company</th>
-                <th className="px-3.5 py-2.5">Domain</th>
-                <th className="px-3.5 py-2.5">Industry</th>
-                <th className="px-3.5 py-2.5">Status</th>
-                <th className="px-3.5 py-2.5 text-right">Actions</th>
+                <th className="px-3 py-2.5">Company / Source</th>
+                <th className="px-3 py-2.5">Email / Phone</th>
+                <th className="px-3 py-2.5">Category / Size</th>
+                <th className="px-3 py-2.5">Location</th>
+                <th className="px-3 py-2.5">Score</th>
+                <th className="px-3 py-2.5 text-right">Actions</th>
               </tr>
             </thead>
             <tbody className="divide-y divide-hairline">
               {companies.length === 0 ? (
                 <tr>
-                  <td colSpan={5} className="px-3.5 py-6 text-center text-muted">
-                    No companies discovered yet. Open Lead Discovery to import a CSV batch.
+                  <td colSpan={6} className="px-3.5 py-6 text-center text-muted">
+                    No companies discovered yet. Open Lead Discovery and click Start discovery now.
                   </td>
                 </tr>
               ) : (
@@ -74,19 +80,33 @@ export function CompaniesView(props: {
                       selected?.id === c.id ? "bg-blue-50/40" : ""
                     }`}
                   >
-                    <td className="px-3.5 py-2.5 font-medium">{c.name}</td>
-                    <td className="px-3.5 py-2.5 font-mono text-[11px] text-muted">
-                      {c.primary_domain ?? "—"}
+                    <td className="px-3 py-2.5">
+                      <div className="font-medium">{c.name}</div>
+                      <div className="font-mono text-[10px] text-muted">
+                        {c.primary_domain ?? "—"} · {c.collection_source ?? "manual"}
+                      </div>
                     </td>
-                    <td className="px-3.5 py-2.5 text-muted">{c.industry ?? "—"}</td>
-                    <td className="px-3.5 py-2.5 font-mono text-[11px]">{c.source_status}</td>
-                    <td className="px-3.5 py-2.5 text-right">
+                    <td className="px-3 py-2.5 font-mono text-[10px]">
+                      <div className="truncate max-w-[160px]">{c.primary_email ?? "—"}</div>
+                      <div className="text-muted">{c.phone ?? "—"}</div>
+                    </td>
+                    <td className="px-3 py-2.5">
+                      <div>{c.industry ?? "—"}</div>
+                      <div className="font-mono text-[10px] text-muted">{c.employee_range ?? "—"}</div>
+                    </td>
+                    <td className="px-3 py-2.5 text-muted">
+                      {[c.city, c.country].filter(Boolean).join(", ") || "—"}
+                    </td>
+                    <td className="px-3 py-2.5 font-mono font-semibold tabular-nums">
+                      {c.lead_score.toFixed(0)}
+                    </td>
+                    <td className="px-3 py-2.5 text-right">
                       <button
                         onClick={async (e) => {
                           e.stopPropagation();
                           try {
                             const jid = await api.startCompanyResearch(c.id);
-                            onNotify(jid ? `Queued research job ${jid.slice(0, 8)}.` : "Desktop runtime required.");
+                            onNotify(jid ? `Queued deep research ${jid.slice(0, 8)}.` : "Desktop runtime required.");
                             await onRefresh();
                           } catch (err) {
                             onNotify(`Error: ${String(err)}`);
@@ -94,7 +114,7 @@ export function CompaniesView(props: {
                         }}
                         className="rounded border border-hairline bg-canvas px-2 py-1 text-[11px] font-medium hover:border-accent hover:text-accent"
                       >
-                        Research
+                        Enrich
                       </button>
                     </td>
                   </tr>
@@ -107,14 +127,69 @@ export function CompaniesView(props: {
 
       <aside className="rounded-lg border border-hairline bg-surface p-4 text-xs">
         {!selected ? (
-          <p className="text-muted">Select a company to inspect research, evidence, and contacts.</p>
+          <p className="text-muted">
+            Select a company to view its full buyer dossier (email, phone, decision-maker & position, business summary, pain point, pitch summary, and buyer rationale).
+          </p>
         ) : (
           <div className="space-y-3">
             <div>
-              <h3 className="text-sm font-semibold">{selected.name}</h3>
+              <div className="flex items-start justify-between gap-2">
+                <h3 className="text-sm font-semibold">{selected.name}</h3>
+                <span className="rounded bg-blue-50 px-2 py-0.5 font-mono text-[10px] font-semibold text-accent">
+                  {selected.lead_score.toFixed(0)}/100
+                </span>
+              </div>
               <p className="font-mono text-[11px] text-muted">{selected.website ?? "No website"}</p>
             </div>
-            <p className="text-muted">{selected.description ?? "No description yet."}</p>
+
+            <dl className="grid grid-cols-2 gap-2 rounded border border-hairline bg-canvas p-2.5 text-[11px]">
+              <div><dt className="text-muted">Email</dt><dd className="font-mono truncate">{selected.primary_email ?? "—"}</dd></div>
+              <div><dt className="text-muted">Phone</dt><dd className="font-mono">{selected.phone ?? "—"}</dd></div>
+              <div><dt className="text-muted">Location</dt><dd>{[selected.city, selected.country].filter(Boolean).join(", ") || "—"}</dd></div>
+              <div><dt className="text-muted">Category</dt><dd>{selected.industry ?? "—"}</dd></div>
+              <div><dt className="text-muted">Size</dt><dd>{selected.employee_range ?? "—"}</dd></div>
+              <div><dt className="text-muted">Source</dt><dd className="font-mono">{selected.collection_source ?? "manual"}</dd></div>
+            </dl>
+
+            <div className="space-y-2">
+              <div>
+                <div className="font-semibold">Business summary</div>
+                <p className="mt-0.5 text-muted">{selected.business_summary ?? selected.description ?? "Click Enrich to crawl & build summary."}</p>
+              </div>
+              <div>
+                <div className="font-semibold text-amber-800">Pain point (hypothesis)</div>
+                <p className="mt-0.5 text-muted">{selected.pain_point ?? "Pending enrichment."}</p>
+              </div>
+              <div>
+                <div className="font-semibold text-accent">Pitch summary</div>
+                <p className="mt-0.5 text-muted">{selected.pitch_summary ?? "Pending enrichment."}</p>
+              </div>
+              <div>
+                <div className="font-semibold text-teal-800">Why potential buyer</div>
+                <p className="mt-0.5 text-muted">{selected.buyer_reason ?? "Pending enrichment."}</p>
+              </div>
+            </div>
+
+            <div className="border-t border-hairline pt-2.5">
+              <div className="font-semibold">Contacts & positions ({companyContacts.length})</div>
+              {companyContacts.length === 0 ? (
+                <p className="mt-1 text-muted">None extracted yet — click Enrich or Scan public emails.</p>
+              ) : (
+                <div className="mt-1.5 space-y-1">
+                  {companyContacts.map((ct) => (
+                    <div key={ct.id} className="rounded border border-hairline bg-canvas px-2 py-1.5">
+                      <div className="font-medium">
+                        {ct.full_name ?? "Contact"} · <span className="text-muted">{ct.job_title ?? "Role unknown"}</span>
+                      </div>
+                      <div className="font-mono text-[10px] text-muted">
+                        {ct.email ?? "—"} {ct.phone ? `· ${ct.phone}` : ""}
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
+
             <div className="flex flex-wrap gap-2">
               <button
                 onClick={async () => {
@@ -122,6 +197,7 @@ export function CompaniesView(props: {
                     const found = await api.discoverContactsFromWebsite(selected.id);
                     onNotify(`Discovered ${found.length} new public contact(s).`);
                     await onRefresh();
+                    await inspectCompany(selected);
                   } catch (err) {
                     onNotify(`Contact scan failed: ${String(err)}`);
                   }
@@ -130,15 +206,21 @@ export function CompaniesView(props: {
               >
                 Scan public emails
               </button>
+              <button
+                onClick={async () => {
+                  const jid = await api.startCompanyResearch(selected.id);
+                  onNotify(`Queued deep multi-page enrichment ${jid.slice(0, 8)}.`);
+                }}
+                className="rounded bg-accent px-2.5 py-1 text-[11px] font-medium text-white hover:bg-blue-800"
+              >
+                Deep enrich now
+              </button>
             </div>
-            <div className="border-t border-hairline pt-3">
-              <div className="font-semibold">Latest research report</div>
-              {!report ? (
-                <p className="mt-1 text-muted">Not researched yet.</p>
-              ) : (
-                <div className="mt-1 space-y-2">
-                  <div className="font-mono text-[10px] text-muted">status: {report.status}</div>
-                  <p>{report.summary}</p>
+
+            {report && evidence.length > 0 && (
+              <div className="border-t border-hairline pt-2.5">
+                <div className="font-semibold">Verified evidence ({evidence.length})</div>
+                <div className="mt-1 space-y-1.5">
                   {evidence.map((ev) => (
                     <div key={ev.id} className="rounded border border-hairline bg-canvas p-2">
                       <span className="font-mono text-[10px] uppercase text-accent">
@@ -149,8 +231,8 @@ export function CompaniesView(props: {
                     </div>
                   ))}
                 </div>
-              )}
-            </div>
+              </div>
+            )}
           </div>
         )}
       </aside>

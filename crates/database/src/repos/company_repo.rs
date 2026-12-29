@@ -76,9 +76,9 @@ impl CompanyRepo {
             sqlx::query(
                 "INSERT INTO companies (
                     id, name, normalized_name, website, primary_domain, description,
-                    industry, country, city, employee_range, source_status, lead_score,
-                    created_at, updated_at
-                 ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'discovered', 0, ?, ?)",
+                    industry, country, city, employee_range, collection_source,
+                    source_status, lead_score, created_at, updated_at
+                 ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'discovered', 0, ?, ?)",
             )
             .bind(&id)
             .bind(input.name.trim())
@@ -90,6 +90,7 @@ impl CompanyRepo {
             .bind(&input.country)
             .bind(&input.city)
             .bind(&input.employee_range)
+            .bind(&input.source_type)
             .bind(&now)
             .bind(&now)
             .execute(self.db.pool())
@@ -119,29 +120,21 @@ impl CompanyRepo {
     }
 
     pub async fn get(&self, id: &str) -> DomainResult<Company> {
-        let row = sqlx::query(
-            "SELECT id, name, normalized_name, website, primary_domain, description, industry,
-                    country, city, employee_range, company_type, linkedin_url, source_status,
-                    lead_score, created_at, updated_at
-             FROM companies WHERE id = ?",
-        )
-        .bind(id)
-        .fetch_optional(self.db.pool())
-        .await
-        .map_err(map_sqlx_err)?
-        .ok_or_else(|| DomainError::NotFound {
-            entity: "company".into(),
-            id: id.into(),
-        })?;
+        let row = sqlx::query("SELECT * FROM companies WHERE id = ?")
+            .bind(id)
+            .fetch_optional(self.db.pool())
+            .await
+            .map_err(map_sqlx_err)?
+            .ok_or_else(|| DomainError::NotFound {
+                entity: "company".into(),
+                id: id.into(),
+            })?;
         Ok(row_to_company(&row))
     }
 
     pub async fn list(&self, limit: i64, offset: i64) -> DomainResult<Vec<Company>> {
         let rows = sqlx::query(
-            "SELECT id, name, normalized_name, website, primary_domain, description, industry,
-                    country, city, employee_range, company_type, linkedin_url, source_status,
-                    lead_score, created_at, updated_at
-             FROM companies
+            "SELECT * FROM companies
              ORDER BY lead_score DESC, updated_at DESC
              LIMIT ? OFFSET ?",
         )
@@ -159,9 +152,7 @@ impl CompanyRepo {
             return self.list(limit, 0).await;
         }
         let rows = sqlx::query(
-            "SELECT c.id, c.name, c.normalized_name, c.website, c.primary_domain, c.description,
-                    c.industry, c.country, c.city, c.employee_range, c.company_type, c.linkedin_url,
-                    c.source_status, c.lead_score, c.created_at, c.updated_at
+            "SELECT c.*
              FROM companies_fts f
              JOIN companies c ON c.id = f.company_id
              WHERE companies_fts MATCH ?
@@ -174,6 +165,48 @@ impl CompanyRepo {
         .await
         .map_err(map_sqlx_err)?;
         Ok(rows.iter().map(row_to_company).collect())
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub async fn save_dossier(
+        &self,
+        id: &str,
+        phone: Option<&str>,
+        primary_email: Option<&str>,
+        business_summary: Option<&str>,
+        pain_point: Option<&str>,
+        pitch_summary: Option<&str>,
+        buyer_reason: Option<&str>,
+        lead_score: f64,
+        status: &str,
+    ) -> DomainResult<()> {
+        sqlx::query(
+            "UPDATE companies
+             SET phone = COALESCE(?, phone),
+                 primary_email = COALESCE(?, primary_email),
+                 business_summary = COALESCE(?, business_summary),
+                 pain_point = COALESCE(?, pain_point),
+                 pitch_summary = COALESCE(?, pitch_summary),
+                 buyer_reason = COALESCE(?, buyer_reason),
+                 lead_score = ?,
+                 source_status = ?,
+                 updated_at = ?
+             WHERE id = ?",
+        )
+        .bind(phone)
+        .bind(primary_email)
+        .bind(business_summary)
+        .bind(pain_point)
+        .bind(pitch_summary)
+        .bind(buyer_reason)
+        .bind(lead_score)
+        .bind(status)
+        .bind(now_iso())
+        .bind(id)
+        .execute(self.db.pool())
+        .await
+        .map_err(map_sqlx_err)?;
+        Ok(())
     }
 
     pub async fn update_score(&self, id: &str, score: f64, status: &str) -> DomainResult<()> {
@@ -241,6 +274,13 @@ fn row_to_company(r: &sqlx::sqlite::SqliteRow) -> Company {
         employee_range: r.get("employee_range"),
         company_type: r.get("company_type"),
         linkedin_url: r.get("linkedin_url"),
+        phone: r.get("phone"),
+        primary_email: r.get("primary_email"),
+        collection_source: r.get("collection_source"),
+        business_summary: r.get("business_summary"),
+        pain_point: r.get("pain_point"),
+        pitch_summary: r.get("pitch_summary"),
+        buyer_reason: r.get("buyer_reason"),
         source_status: r.get("source_status"),
         lead_score: r.get("lead_score"),
         created_at: r.get("created_at"),

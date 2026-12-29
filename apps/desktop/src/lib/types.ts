@@ -113,6 +113,13 @@ export interface Company {
   country: string | null;
   city: string | null;
   employee_range: string | null;
+  phone: string | null;
+  primary_email: string | null;
+  collection_source: string | null;
+  business_summary: string | null;
+  pain_point: string | null;
+  pitch_summary: string | null;
+  buyer_reason: string | null;
   source_status: string;
   lead_score: number;
   created_at: string;
@@ -164,6 +171,7 @@ export interface Contact {
   seniority: string | null;
   email: string | null;
   email_status: string | null;
+  phone: string | null;
   country: string | null;
   created_at: string;
   updated_at: string;

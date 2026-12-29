@@ -11,6 +11,7 @@ pub struct Contact {
     pub seniority: Option<String>,
     pub email: Option<String>,
     pub email_status: Option<String>,
+    pub phone: Option<String>,
     pub linkedin_url: Option<String>,
     pub country: Option<String>,
     pub created_at: String,

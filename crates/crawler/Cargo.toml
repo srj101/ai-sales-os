@@ -6,9 +6,11 @@ license.workspace = true
 
 [dependencies]
 domain.workspace = true
+regex.workspace = true
 reqwest.workspace = true
 scraper.workspace = true
 security.workspace = true
 serde.workspace = true
+serde_json.workspace = true
 tokio.workspace = true
 url.workspace = true
