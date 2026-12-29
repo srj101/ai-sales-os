@@ -1,0 +1,13 @@
+[package]
+name = "campaign_engine"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+compliance.workspace = true
+database.workspace = true
+domain.workspace = true
+email_engine.workspace = true
+serde.workspace = true
+tokio.workspace = true

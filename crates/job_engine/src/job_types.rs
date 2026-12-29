@@ -1,0 +1,13 @@
+pub const JOB_DISCOVERY: &str = "discovery";
+pub const JOB_CRAWL: &str = "crawl";
+pub const JOB_RESEARCH: &str = "research";
+pub const JOB_OPPORTUNITY: &str = "opportunity";
+pub const JOB_CONTACT: &str = "contact";
+pub const JOB_VERIFICATION: &str = "verification";
+pub const JOB_AI_GENERATION: &str = "ai_generation";
+pub const JOB_EMAIL_SEND: &str = "email_send";
+pub const JOB_INBOX_SYNC: &str = "inbox_sync";
+pub const JOB_CLASSIFICATION: &str = "classification";
+pub const JOB_FOLLOW_UP: &str = "follow_up";
+pub const JOB_DOMAIN_HEALTH: &str = "domain_health";
+pub const JOB_ANALYTICS: &str = "analytics";

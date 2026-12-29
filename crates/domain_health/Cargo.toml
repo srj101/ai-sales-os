@@ -1,0 +1,12 @@
+[package]
+name = "domain_health"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+database.workspace = true
+domain.workspace = true
+hickory-resolver.workspace = true
+serde.workspace = true
+tokio.workspace = true

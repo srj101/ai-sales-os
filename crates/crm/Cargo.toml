@@ -1,0 +1,11 @@
+[package]
+name = "crm"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+database.workspace = true
+domain.workspace = true
+serde.workspace = true
+tokio.workspace = true
