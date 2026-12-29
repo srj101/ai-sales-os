@@ -1,0 +1,94 @@
+mod commands;
+mod events;
+mod setup;
+mod state;
+
+use state::AppState;
+use tauri::RunEvent;
+
+pub fn run() {
+    tracing_subscriber::fmt()
+        .with_env_filter(
+            tracing_subscriber::EnvFilter::try_from_default_env()
+                .unwrap_or_else(|_| "info,ai_sales_os=debug".into()),
+        )
+        .init();
+
+    let app_state = tauri::async_runtime::block_on(setup::init_services())
+        .expect("AI Sales OS failed to initialize local runtime");
+    let shutdown_services = app_state.services.clone();
+
+    let app = tauri::Builder::default()
+        .manage::<AppState>(app_state)
+        .setup(|app| {
+            setup::attach_event_bridge(app);
+            Ok(())
+        })
+        .invoke_handler(tauri::generate_handler![
+            // Dashboard & Analytics
+            commands::dashboard::get_dashboard_summary,
+            commands::dashboard::get_activity_feed,
+            commands::dashboard::list_services,
+            commands::dashboard::get_campaign_metrics,
+            commands::dashboard::get_pipeline_metrics,
+            // Companies, Discovery, Research, Opportunities, Contacts
+            commands::companies::import_companies_csv,
+            commands::companies::list_companies,
+            commands::companies::get_company,
+            commands::companies::search_companies,
+            commands::companies::merge_companies,
+            commands::companies::start_company_research,
+            commands::companies::get_research_report,
+            commands::companies::list_opportunities,
+            commands::companies::approve_opportunity,
+            commands::companies::list_contacts,
+            commands::companies::verify_contact_email,
+            // Compliance
+            commands::compliance::check_contact_eligibility,
+            commands::compliance::add_suppression,
+            commands::compliance::list_suppressions,
+            commands::compliance::record_consent,
+            // Email, Domains, Campaigns, Inbox
+            commands::email::list_email_accounts,
+            commands::email::connect_smtp,
+            commands::email::add_domain,
+            commands::email::list_domains,
+            commands::email::check_domain_dns,
+            commands::email::create_campaign,
+            commands::email::list_campaigns,
+            commands::email::approve_campaign,
+            commands::email::pause_campaign,
+            commands::email::approve_email_draft,
+            commands::email::list_threads,
+            commands::email::get_thread_messages,
+            // CRM & Assets
+            commands::crm::create_deal,
+            commands::crm::list_deals,
+            commands::crm::update_deal_stage,
+            commands::crm::list_tasks,
+            commands::crm::create_task,
+            commands::crm::list_assets,
+            // Jobs
+            commands::jobs::list_jobs,
+            commands::jobs::retry_job,
+            commands::jobs::cancel_job,
+            commands::jobs::get_worker_status,
+            // System Controls
+            commands::system::pause_all,
+            commands::system::resume_all,
+            commands::system::pause_sending,
+            commands::system::resume_sending,
+            commands::system::get_system_health,
+        ])
+        .build(tauri::generate_context!())
+        .expect("error building AI Sales OS Tauri app");
+
+    app.run(move |_handle, event| {
+        if let RunEvent::ExitRequested { .. } | RunEvent::Exit = event {
+            let svc = shutdown_services.clone();
+            tauri::async_runtime::block_on(async move {
+                svc.shutdown().await;
+            });
+        }
+    });
+}
