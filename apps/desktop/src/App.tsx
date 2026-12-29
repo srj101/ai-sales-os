@@ -90,7 +90,7 @@ export default function App() {
   const [jobs, setJobs] = useState<Job[]>([]);
   const [runs, setRuns] = useState<DiscoveryRun[]>([]);
   const [discoverySources, setDiscoverySources] = useState<DiscoverySource[]>([]);
-  const [discoveryIntervalSecs, setDiscoveryIntervalSecs] = useState<number>(300);
+  const [discoveryIntervalSecs, setDiscoveryIntervalSecs] = useState<number>(900);
   const [marketStatus, setMarketStatus] = useState<DiscoveryMarketStatus | null>(null);
   const [liveLogs, setLiveLogs] = useState<{ ts: string; event: string; detail: string; level: "info" | "ok" | "warn" | "error" }[]>([
     {

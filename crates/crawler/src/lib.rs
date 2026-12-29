@@ -1,8 +1,10 @@
 pub mod extract;
 pub mod playwright;
+pub mod politeness;
 
 pub use extract::*;
 pub use playwright::*;
+pub use politeness::*;
 
 use domain::{DomainError, DomainResult};
 use scraper::{Html, Selector};
@@ -49,16 +51,60 @@ impl WebCrawler {
         Self::new(15, 2 * 1024 * 1024) // 15s timeout, 2 MB max body
     }
 
-    /// Fetches a URL while validating every redirect hop against SSRF rules.
+    /// Fetches a URL politely while respecting `robots.txt`, per-host rate limits with jitter,
+    /// HTTP 429/403 cooldowns (`Retry-After`), and SSRF validation on every redirect hop.
     pub async fn fetch_page(&self, raw_url: &str) -> DomainResult<CrawledPage> {
         let mut current = validate_public_url(raw_url)?;
+        let limiter = PoliteLimiter::global();
+
         for _hop in 0..=5 {
+            let host = current.host_str().unwrap_or("").to_string();
+            limiter.ensure_not_cooling_down(&host).await?;
+
+            // Respect cached robots.txt (fetch once per host per hour).
+            let rules = match limiter.get_cached_robots(&host).await {
+                Some(r) => r,
+                None => {
+                    let robots_url = format!("{}://{}/robots.txt", current.scheme(), host);
+                    let fetched = match self.client.get(&robots_url).send().await {
+                        Ok(r) if r.status().is_success() => {
+                            let body = r.text().await.unwrap_or_default();
+                            parse_robots_disallow(&body)
+                        }
+                        _ => vec![],
+                    };
+                    limiter.set_cached_robots(&host, fetched.clone()).await;
+                    fetched
+                }
+            };
+            if is_path_disallowed(&current, &rules) {
+                return Err(DomainError::Security(format!(
+                    "path disallowed by robots.txt on {host}"
+                )));
+            }
+
+            // Enforce polite per-host gap (2.5s + random 250-850ms jitter).
+            limiter.wait_turn(&host, Duration::from_millis(2500)).await?;
+
             let resp = self
                 .client
                 .get(current.clone())
                 .send()
                 .await
                 .map_err(|e| DomainError::Provider(format!("fetch failed for {current}: {e}")))?;
+
+            let code = resp.status().as_u16();
+            if code == 429 || code == 403 {
+                let retry_after = resp
+                    .headers()
+                    .get(reqwest::header::RETRY_AFTER)
+                    .and_then(|v| v.to_str().ok())
+                    .and_then(|s| s.trim().parse::<u64>().ok());
+                limiter.record_block(&host, code, retry_after).await;
+                return Err(DomainError::Provider(format!(
+                    "HTTP {code} from {host} — backing off respectfully to avoid blocking"
+                )));
+            }
 
             if resp.status().is_redirection() {
                 let loc = resp

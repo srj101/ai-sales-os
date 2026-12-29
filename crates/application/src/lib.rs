@@ -130,7 +130,7 @@ impl JobHandler for DiscoveryJobHandler {
             .filter(|s| !s.trim().is_empty())
             .map(str::to_string)
             .unwrap_or_else(|| market.display_label());
-        let limit = cfg["limit"].as_u64().unwrap_or(20).clamp(1, 50) as usize;
+        let limit = cfg["limit"].as_u64().unwrap_or(12).clamp(1, 25) as usize;
         let auto_research = cfg["auto_research"].as_bool().unwrap_or(true);
 
         let emit_progress = |stage: &str, message: String| {
@@ -654,8 +654,8 @@ impl AppServices {
             .ok()
             .flatten()
             .and_then(|v| v.as_u64())
-            .unwrap_or(300)
-            .max(30);
+            .unwrap_or(900) // Polite 15-min default to avoid 403/429 rate limits
+            .max(120);
         let discovery_interval_secs = Arc::new(AtomicU64::new(saved_interval));
 
         // Continuous app-open-only lead discovery loop: runs forever while app stays open & unpaused.
@@ -900,7 +900,7 @@ impl AppServices {
     }
 
     pub async fn set_discovery_interval_secs(&self, seconds: u64) -> DomainResult<u64> {
-        let clamped = seconds.clamp(30, 86400);
+        let clamped = seconds.clamp(120, 86400);
         self.discovery_interval_secs
             .store(clamped, Ordering::SeqCst);
         self.agency_repo

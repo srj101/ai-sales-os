@@ -6,6 +6,7 @@ license.workspace = true
 
 [dependencies]
 domain.workspace = true
+rand.workspace = true
 regex.workspace = true
 reqwest.workspace = true
 scraper.workspace = true

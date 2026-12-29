@@ -35,7 +35,13 @@ pub async fn discover_osm_overpass(
     ];
     let mut last_err = String::new();
     for endpoint in endpoints {
+        // Polite delay between Overpass API requests to prevent 429 throttling.
+        tokio::time::sleep(Duration::from_millis(1200)).await;
         match client.post(endpoint).body(query.clone()).send().await {
+            Ok(resp) if resp.status().as_u16() == 429 || resp.status().as_u16() == 403 => {
+                last_err = format!("{endpoint} HTTP {} (backing off)", resp.status());
+                break;
+            }
             Ok(resp) if resp.status().is_success() => {
                 if let Ok(body) = resp.json::<serde_json::Value>().await {
                     return Ok(parse_osm_elements(&body["elements"], market));
@@ -305,7 +311,9 @@ pub async fn discover_github_orgs(
         .map_err(|e| DomainError::Provider(format!("github json error: {e}")))?;
     let items = body["items"].as_array().cloned().unwrap_or_default();
     let mut out = Vec::new();
-    for item in items.into_iter().take(limit.min(8)) {
+    for item in items.into_iter().take(limit.min(6)) {
+        // Space GitHub org detail calls politely to stay well below unauthenticated rate limits.
+        tokio::time::sleep(Duration::from_millis(1200)).await;
         let Some(login) = item["login"].as_str() else { continue };
         let mut org_req = client
             .get(format!("https://api.github.com/orgs/{login}"))
@@ -316,6 +324,10 @@ pub async fn discover_github_orgs(
             }
         }
         let Ok(org_resp) = org_req.send().await else { continue };
+        if org_resp.status().as_u16() == 403 || org_resp.status().as_u16() == 429 {
+            // Stop immediately if GitHub signals rate limit / abuse detection.
+            break;
+        }
         if !org_resp.status().is_success() {
             continue;
         }

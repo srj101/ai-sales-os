@@ -129,7 +129,7 @@ export const api = {
     invoke<void>("toggle_discovery_source", { id, enabled }),
   deleteDiscoverySource: (id: string) => invoke<void>("delete_discovery_source", { id }),
   runDiscoveryNow: () => invoke<number>("run_discovery_now"),
-  getDiscoveryIntervalSecs: () => call<number>("get_discovery_interval_secs", undefined, 300),
+  getDiscoveryIntervalSecs: () => call<number>("get_discovery_interval_secs", undefined, 900),
   setDiscoveryIntervalSecs: (seconds: number) =>
     invoke<number>("set_discovery_interval_secs", { seconds }),
   getDiscoveryMarketStatus: () =>

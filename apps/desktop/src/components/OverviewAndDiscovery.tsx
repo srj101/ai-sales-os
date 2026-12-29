@@ -344,9 +344,9 @@ export function DiscoveryView(props: {
               }}
               className="rounded border border-hairline bg-canvas px-2 py-1.5 font-mono text-[11px]"
             >
-              <option value={60}>Every 1 min</option>
+              <option value={120}>Every 2 min (min)</option>
               <option value={300}>Every 5 min</option>
-              <option value={900}>Every 15 min</option>
+              <option value={900}>Every 15 min (polite)</option>
               <option value={1800}>Every 30 min</option>
               <option value={3600}>Every 60 min</option>
             </select>

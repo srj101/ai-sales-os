@@ -111,7 +111,7 @@ impl JobSupervisor {
                         tracing::info!("job supervisor cancellation received");
                         break;
                     }
-                    _ = tokio::time::sleep(Duration::from_millis(250)) => {}
+                    _ = tokio::time::sleep(Duration::from_millis(750)) => {}
                 }
 
                 if global_paused.load(Ordering::SeqCst) {

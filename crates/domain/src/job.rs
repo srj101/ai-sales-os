@@ -58,18 +58,19 @@ pub struct WorkerConfig {
 }
 
 impl Default for WorkerConfig {
-    /// Tuned for 16 GB unified RAM Apple M-series Pro Mac mini.
+    /// Polite, rate-limit-friendly defaults tuned for 16 GB Apple M-series Pro Mac mini.
+    /// Low concurrency avoids HTTP 403/429 blocks and keeps RAM cool.
     fn default() -> Self {
         Self {
-            discovery_concurrency: 2,
-            crawl_concurrency: 4,
-            research_concurrency: 3,
-            contact_concurrency: 2,
-            verification_concurrency: 2,
-            ai_concurrency: 2,
+            discovery_concurrency: 1,
+            crawl_concurrency: 2,
+            research_concurrency: 1,
+            contact_concurrency: 1,
+            verification_concurrency: 1,
+            ai_concurrency: 1,
             browser_concurrency: 1,
             send_concurrency: 1,
-            inbox_concurrency: 2,
+            inbox_concurrency: 1,
         }
     }
 }
