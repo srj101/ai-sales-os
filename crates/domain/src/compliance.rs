@@ -13,12 +13,16 @@ pub enum Jurisdiction {
 
 impl Jurisdiction {
     pub fn from_country(country: Option<&str>) -> Self {
-        match country.map(|c| c.trim().to_ascii_lowercase()).as_deref() {
-            Some("us" | "usa" | "united states" | "united states of america") => Self::UsCanSpam,
-            Some("uk" | "gb" | "united kingdom" | "great britain") => Self::UkPecrGdpr,
-            Some("ca" | "canada") => Self::CanadaCasl,
-            Some("au" | "australia") => Self::AustraliaSpamAct,
-            Some(
+        let Some(raw) = country else {
+            return Self::Other;
+        };
+        let cleaned = raw.trim().to_ascii_lowercase();
+        let match_token = |tok: &str| -> Self {
+            match tok.trim() {
+                "us" | "usa" | "united states" | "united states of america" => Self::UsCanSpam,
+                "uk" | "gb" | "united kingdom" | "great britain" => Self::UkPecrGdpr,
+                "ca" | "canada" => Self::CanadaCasl,
+                "au" | "australia" => Self::AustraliaSpamAct,
                 "de" | "germany" | "deutschland"
                 | "fr" | "france"
                 | "nl" | "netherlands"
@@ -33,10 +37,33 @@ impl Jurisdiction {
                 | "pt" | "portugal"
                 | "at" | "austria" | "österreich"
                 | "be" | "belgium"
-                | "eu" | "cz" | "czechia" | "gr" | "greece" | "hu" | "hungary" | "ro" | "romania",
-            ) => Self::EuGdpr,
-            _ => Self::Other,
+                | "eu" | "cz" | "czechia" | "gr" | "greece" | "hu" | "hungary" | "ro" | "romania" => {
+                    Self::EuGdpr
+                }
+                _ => Self::Other,
+            }
+        };
+        let direct = match_token(&cleaned);
+        if direct != Self::Other {
+            return direct;
         }
+        // Handle "Fremont, US" or "Austin, USA"
+        if let Some(after_comma) = cleaned.rsplit(',').next() {
+            let from_comma = match_token(after_comma);
+            if from_comma != Self::Other {
+                return from_comma;
+            }
+        }
+        // Handle "Sora (FR)"
+        if let (Some(l), Some(r)) = (cleaned.rfind('('), cleaned.rfind(')')) {
+            if r > l + 1 {
+                let from_paren = match_token(&cleaned[l + 1..r]);
+                if from_paren != Self::Other {
+                    return from_paren;
+                }
+            }
+        }
+        Self::Other
     }
 
     pub fn as_str(&self) -> &'static str {

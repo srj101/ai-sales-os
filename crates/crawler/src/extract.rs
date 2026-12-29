@@ -19,6 +19,7 @@ const JUNK_EMAIL_PARTS: &[&str] = &[
     "schema.org", "googleapis.com", ".png", ".jpg", ".jpeg", ".svg", ".webp",
     ".gif", ".css", ".js", "noreply@", "no-reply@", "donotreply@",
     "your@email.com", "@email.com", "@domain.com", "@company.com", "@website.com",
+    "youremail@", "votre@", "john.doe@", "jane.doe@",
     "name@domain", "email@email", "you@your", "test@test", "user@domain",
     "john@doe", "jane@doe", ".int",
 ];
