@@ -45,14 +45,37 @@ export function CompaniesView(props: {
   return (
     <div className="grid grid-cols-1 gap-4 lg:grid-cols-3">
       <div className="space-y-3 lg:col-span-2">
-        <div className="flex max-w-md items-center gap-2 rounded-md border border-hairline bg-surface px-3 py-2">
-          <Search size={14} className="text-muted" />
-          <input
-            value={searchQuery}
-            onChange={(e) => onSearchChange(e.target.value)}
-            placeholder="Search companies (SQLite FTS5)..."
-            className="w-full bg-transparent text-xs focus:outline-none"
-          />
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div className="flex max-w-md flex-1 items-center gap-2 rounded-md border border-hairline bg-surface px-3 py-2">
+            <Search size={14} className="text-muted" />
+            <input
+              value={searchQuery}
+              onChange={(e) => onSearchChange(e.target.value)}
+              placeholder="Search companies (SQLite FTS5)..."
+              className="w-full bg-transparent text-xs focus:outline-none"
+            />
+          </div>
+          <label className="inline-flex cursor-pointer items-center gap-1.5 rounded-md bg-accent px-3 py-2 text-xs font-medium text-white hover:bg-blue-800">
+            <UploadCloud size={13} /> Import CSV
+            <input
+              type="file"
+              accept=".csv,text/csv"
+              className="hidden"
+              onChange={async (e) => {
+                const file = e.target.files?.[0];
+                e.target.value = "";
+                if (!file) return;
+                try {
+                  const text = await file.text();
+                  const [created, dedup] = await api.importCompaniesCsv(text);
+                  onNotify(`Imported ${created} companies from ${file.name} (${dedup} deduplicated). Research queued automatically.`);
+                  await onRefresh();
+                } catch (err) {
+                  onNotify(`CSV import failed: ${String(err)}`);
+                }
+              }}
+            />
+          </label>
         </div>
 
         <div className="overflow-hidden rounded-lg border border-hairline bg-surface">
@@ -691,6 +714,28 @@ export function ContactsView(props: {
             >
               <Download size={12} /> Export ALL ({curated.length})
             </button>
+            <label className="inline-flex cursor-pointer items-center gap-1 rounded border border-accent bg-blue-50 px-2.5 py-1 font-medium text-accent hover:bg-blue-100">
+              <UploadCloud size={12} /> Import CSV
+              <input
+                type="file"
+                accept=".csv,text/csv"
+                className="hidden"
+                onChange={async (e) => {
+                  const file = e.target.files?.[0];
+                  e.target.value = "";
+                  if (!file) return;
+                  try {
+                    const text = await file.text();
+                    const [created, dedup] = await api.importCompaniesCsv(text);
+                    onNotify(`Imported ${created} companies from ${file.name} (${dedup} deduplicated). Research queued automatically.`);
+                    reloadCurated();
+                    await onRefresh();
+                  } catch (err) {
+                    onNotify(`CSV import failed: ${String(err)}`);
+                  }
+                }}
+              />
+            </label>
           </div>
           <button
             onClick={() => setSyncOpen((v) => !v)}

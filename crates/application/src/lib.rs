@@ -1496,6 +1496,26 @@ impl AppServices {
     pub async fn import_companies_csv(&self, csv_content: &str) -> DomainResult<(usize, usize)> {
         let started = now_iso();
         let res = self.discovery.import_csv(csv_content).await?;
+        // Auto-queue research for newly imported companies using the exact JOB_RESEARCH constant
+        if res.0 > 0 {
+            if let Ok(recent) = self.company_repo.list(res.0.min(100) as i64, 0).await {
+                for co in recent {
+                    if co.source_status == "discovered" && co.website.is_some() {
+                        let idem = format!("research:{}:csv", co.id);
+                        let _ = self
+                            .supervisor
+                            .enqueue(
+                                job_types::JOB_RESEARCH,
+                                serde_json::json!({ "company_id": co.id }),
+                                3,
+                                5,
+                                Some(&idem),
+                            )
+                            .await;
+                    }
+                }
+            }
+        }
         let run = DiscoveryRun {
             id: new_id(),
             source_id: None,

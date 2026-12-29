@@ -116,15 +116,23 @@ impl DiscoveryService {
             let Some(name) = rec.get(name_idx).map(str::trim).filter(|s| !s.is_empty()) else {
                 continue;
             };
+            let raw_web = get("website").or_else(|| get("domain"));
+            let website = raw_web.map(|w| {
+                if w.starts_with("http://") || w.starts_with("https://") {
+                    w
+                } else {
+                    format!("https://{w}")
+                }
+            });
             records.push(DiscoveredCompany {
                 name: name.to_string(),
-                website: get("website"),
+                source_url: website.clone(),
+                website,
                 description: get("description"),
                 industry: get("industry"),
                 country: get("country"),
                 city: get("city"),
                 employee_range: get("employee_range"),
-                source_url: get("website"),
                 source_type: "csv_import".to_string(),
                 evidence_json: None,
             });

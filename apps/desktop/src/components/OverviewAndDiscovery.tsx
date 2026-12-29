@@ -702,15 +702,40 @@ export function DiscoveryView(props: {
           rows={6}
           className="mt-3 w-full rounded-md border border-hairline bg-canvas p-2.5 font-mono text-xs focus:border-accent focus:outline-none"
         />
-        <div className="mt-3 flex items-center justify-between">
-          <span className="font-mono text-[10px] text-muted">
-            Headers: name, website, description, industry, country, city, employee_range
-          </span>
+        <div className="mt-3 flex flex-wrap items-center justify-between gap-2">
+          <div className="flex flex-wrap items-center gap-2">
+            <label className="cursor-pointer rounded-md border border-accent bg-blue-50 px-3 py-1.5 text-xs font-medium text-accent hover:bg-blue-100">
+              Choose CSV file
+              <input
+                type="file"
+                accept=".csv,text/csv"
+                className="hidden"
+                onChange={async (e) => {
+                  const file = e.target.files?.[0];
+                  e.target.value = "";
+                  if (!file) return;
+                  try {
+                    const text = await file.text();
+                    const [created, dedup] = await api.importCompaniesCsv(text);
+                    onLog("discovery:csv_import", `file=${file.name} imported=${created} deduplicated=${dedup}`, "ok");
+                    onNotify(`Imported ${created} companies from ${file.name} (${dedup} deduplicated). Research queued automatically.`);
+                    await onRefresh();
+                  } catch (err) {
+                    onLog("discovery:csv_error", String(err), "error");
+                    onNotify(`CSV import failed: ${String(err)}`);
+                  }
+                }}
+              />
+            </label>
+            <span className="font-mono text-[10px] text-muted">
+              Headers: name, website/domain, description, industry, country, city, employee_range
+            </span>
+          </div>
           <button
             onClick={handleImport}
             className="rounded-md bg-accent px-3.5 py-1.5 text-xs font-medium text-white hover:bg-blue-800"
           >
-            Import CSV batch
+            Import pasted CSV
           </button>
         </div>
         <div className="mt-3 flex gap-2 border-t border-hairline pt-3">
