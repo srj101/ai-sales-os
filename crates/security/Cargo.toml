@@ -1,0 +1,12 @@
+[package]
+name = "security"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+domain.workspace = true
+keyring.workspace = true
+mime_guess.workspace = true
+regex.workspace = true
+url.workspace = true
