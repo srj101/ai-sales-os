@@ -21,7 +21,7 @@ use domain::{
     CampaignMetric, Company, ConsentRecord, Contact, DashboardSummary, Deal, DiscoveryRequest,
     DiscoveryRun, DiscoverySource, DnsCheck, DomainError, DomainRecord, DomainResult,
     EligibilityCheck, EmailAccount, EmailTemplate, EmailThread, EmailVerificationRecord,
-    InboundMessage, Job, Note, Opportunity, OutboundMessage, PipelineMetric, ReplyCategory,
+    InboundMessage, Job, Meeting, Note, Opportunity, OutboundMessage, PipelineMetric, ReplyCategory,
     ResearchEvidence, ResearchReport, SecretStore, SendResult, Sequence, SequenceEnrollment,
     SequenceStep, ServiceOffering, Suppression, SystemHealth, Task, WorkerStatusSnapshot,
 };
@@ -2317,6 +2317,114 @@ impl AppServices {
                 dest.display().to_string(),
             )
             .await
+    }
+
+    // --- Meetings & Calendar ---
+
+    #[allow(clippy::too_many_arguments)]
+    pub async fn schedule_meeting(
+        &self,
+        title: String,
+        scheduled_at: String,
+        duration_minutes: i64,
+        contact_id: Option<String>,
+        deal_id: Option<String>,
+        meeting_url: Option<String>,
+        notes: Option<String>,
+    ) -> DomainResult<Meeting> {
+        let meeting = Meeting {
+            id: new_id(),
+            deal_id,
+            contact_id,
+            title,
+            scheduled_at,
+            duration_minutes: duration_minutes.clamp(5, 480),
+            meeting_url,
+            status: "scheduled".into(),
+            notes,
+            created_at: now_iso(),
+        };
+        let saved = self.crm_repo.create_meeting(&meeting).await?;
+        let _ = self
+            .db
+            .log_audit(
+                "meeting_scheduled",
+                Some("meeting"),
+                Some(&saved.id),
+                Some(serde_json::json!({ "title": saved.title, "scheduled_at": saved.scheduled_at })),
+            )
+            .await;
+        Ok(saved)
+    }
+
+    pub async fn list_meetings(&self) -> DomainResult<Vec<Meeting>> {
+        self.crm_repo.list_meetings().await
+    }
+
+    pub async fn update_meeting_status(&self, id: &str, status: &str) -> DomainResult<Meeting> {
+        self.crm_repo.update_meeting_status(id, status).await
+    }
+
+    pub async fn delete_meeting(&self, id: &str) -> DomainResult<()> {
+        self.crm_repo.delete_meeting(id).await
+    }
+
+    pub async fn get_booking_link(&self) -> Option<String> {
+        self.agency_repo
+            .get_setting("booking_link")
+            .await
+            .ok()
+            .flatten()
+            .and_then(|v| v.as_str().map(str::to_string))
+    }
+
+    pub async fn set_booking_link(&self, url: &str) -> DomainResult<()> {
+        self.agency_repo
+            .set_setting("booking_link", serde_json::json!(url.trim()))
+            .await
+    }
+
+    /// Exports a meeting as an RFC 5545 `.ics` calendar file compatible with Apple/Google/Outlook Calendar.
+    pub async fn export_meeting_ics(&self, meeting_id: &str) -> DomainResult<(String, String)> {
+        let m = self.crm_repo.get_meeting(meeting_id).await?;
+        let parsed = chrono::DateTime::parse_from_rfc3339(&m.scheduled_at)
+            .map(|dt| dt.with_timezone(&chrono::Utc))
+            .or_else(|_| {
+                chrono::NaiveDateTime::parse_from_str(&m.scheduled_at, "%Y-%m-%dT%H:%M")
+                    .map(|n| n.and_utc())
+            })
+            .unwrap_or_else(|_| chrono::Utc::now());
+        let end = parsed + chrono::Duration::minutes(m.duration_minutes.max(15));
+        let fmt = |d: chrono::DateTime<chrono::Utc>| d.format("%Y%m%dT%H%M%SZ").to_string();
+        let esc = |s: &str| {
+            s.replace('\\', "\\\\")
+                .replace(';', "\\;")
+                .replace(',', "\\,")
+                .replace('\n', "\\n")
+        };
+        let desc = [m.notes.as_deref().unwrap_or(""), m.meeting_url.as_deref().unwrap_or("")]
+            .iter()
+            .filter(|s| !s.is_empty())
+            .copied()
+            .collect::<Vec<_>>()
+            .join("\n");
+        let ics = format!(
+            "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//AI Sales OS//Meetings//EN\r\nBEGIN:VEVENT\r\nUID:{}@ai-sales-os.local\r\nDTSTAMP:{}\r\nDTSTART:{}\r\nDTEND:{}\r\nSUMMARY:{}\r\nDESCRIPTION:{}\r\n{}\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n",
+            m.id,
+            fmt(chrono::Utc::now()),
+            fmt(parsed),
+            fmt(end),
+            esc(&m.title),
+            esc(&desc),
+            m.meeting_url
+                .as_deref()
+                .map(|u| format!("LOCATION:{}", esc(u)))
+                .unwrap_or_default()
+        );
+        let out_path = self.paths.exports_dir.join(format!("meeting-{}.ics", m.id));
+        std::fs::write(&out_path, &ics)
+            .map_err(|e| DomainError::Storage(format!("failed writing .ics file: {e}")))?;
+        Ok((out_path.display().to_string(), ics))
     }
 
     // --- AI Providers & Settings ---

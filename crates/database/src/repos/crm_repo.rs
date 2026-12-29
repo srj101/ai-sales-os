@@ -1,5 +1,5 @@
 use crate::{map_sqlx_err, Database};
-use domain::{Asset, Deal, DomainError, DomainResult, Note, Task};
+use domain::{Asset, Deal, DomainError, DomainResult, Meeting, Note, Task};
 use sqlx::Row;
 
 #[derive(Clone)]
@@ -222,5 +222,83 @@ impl CrmRepo {
                 created_at: r.get("created_at"),
             })
             .collect())
+    }
+
+    pub async fn create_meeting(&self, meeting: &Meeting) -> DomainResult<Meeting> {
+        sqlx::query(
+            "INSERT INTO meetings (
+                id, deal_id, contact_id, title, scheduled_at, duration_minutes,
+                meeting_url, status, notes, created_at
+             ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+        )
+        .bind(&meeting.id)
+        .bind(&meeting.deal_id)
+        .bind(&meeting.contact_id)
+        .bind(&meeting.title)
+        .bind(&meeting.scheduled_at)
+        .bind(meeting.duration_minutes)
+        .bind(&meeting.meeting_url)
+        .bind(&meeting.status)
+        .bind(&meeting.notes)
+        .bind(&meeting.created_at)
+        .execute(self.db.pool())
+        .await
+        .map_err(map_sqlx_err)?;
+        self.get_meeting(&meeting.id).await
+    }
+
+    pub async fn get_meeting(&self, id: &str) -> DomainResult<Meeting> {
+        let r = sqlx::query("SELECT * FROM meetings WHERE id = ?")
+            .bind(id)
+            .fetch_optional(self.db.pool())
+            .await
+            .map_err(map_sqlx_err)?
+            .ok_or_else(|| DomainError::NotFound {
+                entity: "meeting".into(),
+                id: id.into(),
+            })?;
+        Ok(row_to_meeting(&r))
+    }
+
+    pub async fn list_meetings(&self) -> DomainResult<Vec<Meeting>> {
+        let rows = sqlx::query("SELECT * FROM meetings ORDER BY scheduled_at ASC")
+            .fetch_all(self.db.pool())
+            .await
+            .map_err(map_sqlx_err)?;
+        Ok(rows.iter().map(row_to_meeting).collect())
+    }
+
+    pub async fn update_meeting_status(&self, id: &str, status: &str) -> DomainResult<Meeting> {
+        sqlx::query("UPDATE meetings SET status = ? WHERE id = ?")
+            .bind(status)
+            .bind(id)
+            .execute(self.db.pool())
+            .await
+            .map_err(map_sqlx_err)?;
+        self.get_meeting(id).await
+    }
+
+    pub async fn delete_meeting(&self, id: &str) -> DomainResult<()> {
+        sqlx::query("DELETE FROM meetings WHERE id = ?")
+            .bind(id)
+            .execute(self.db.pool())
+            .await
+            .map_err(map_sqlx_err)?;
+        Ok(())
+    }
+}
+
+fn row_to_meeting(r: &sqlx::sqlite::SqliteRow) -> Meeting {
+    Meeting {
+        id: r.get("id"),
+        deal_id: r.get("deal_id"),
+        contact_id: r.get("contact_id"),
+        title: r.get("title"),
+        scheduled_at: r.get("scheduled_at"),
+        duration_minutes: r.get::<Option<i64>, _>("duration_minutes").unwrap_or(30),
+        meeting_url: r.get("meeting_url"),
+        status: r.get("status"),
+        notes: r.get("notes"),
+        created_at: r.get("created_at"),
     }
 }

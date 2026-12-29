@@ -1,5 +1,5 @@
 use crate::state::AppState;
-use domain::{Asset, Deal, Note, Task};
+use domain::{Asset, Deal, Meeting, Note, Task};
 use tauri::State;
 
 #[tauri::command]
@@ -118,6 +118,78 @@ pub async fn list_assets(state: State<'_, AppState>) -> Result<Vec<Asset>, Strin
         .services
         .assets
         .list_assets()
+        .await
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+#[allow(clippy::too_many_arguments)]
+pub async fn schedule_meeting(
+    title: String,
+    scheduled_at: String,
+    duration_minutes: i64,
+    contact_id: Option<String>,
+    deal_id: Option<String>,
+    meeting_url: Option<String>,
+    notes: Option<String>,
+    state: State<'_, AppState>,
+) -> Result<Meeting, String> {
+    state
+        .services
+        .schedule_meeting(title, scheduled_at, duration_minutes, contact_id, deal_id, meeting_url, notes)
+        .await
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub async fn list_meetings(state: State<'_, AppState>) -> Result<Vec<Meeting>, String> {
+    state.services.list_meetings().await.map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub async fn update_meeting_status(
+    id: String,
+    status: String,
+    state: State<'_, AppState>,
+) -> Result<Meeting, String> {
+    state
+        .services
+        .update_meeting_status(&id, &status)
+        .await
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub async fn delete_meeting(id: String, state: State<'_, AppState>) -> Result<(), String> {
+    state
+        .services
+        .delete_meeting(&id)
+        .await
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub async fn export_meeting_ics(
+    meeting_id: String,
+    state: State<'_, AppState>,
+) -> Result<(String, String), String> {
+    state
+        .services
+        .export_meeting_ics(&meeting_id)
+        .await
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub async fn get_booking_link(state: State<'_, AppState>) -> Result<Option<String>, String> {
+    Ok(state.services.get_booking_link().await)
+}
+
+#[tauri::command]
+pub async fn set_booking_link(url: String, state: State<'_, AppState>) -> Result<(), String> {
+    state
+        .services
+        .set_booking_link(&url)
         .await
         .map_err(|e| e.to_string())
 }

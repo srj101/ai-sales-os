@@ -560,10 +560,11 @@ export function CampaignsView(props: {
 export function InboxView(props: {
   threads: EmailThread[];
   accounts: EmailAccount[];
+  onScheduleMeeting?: () => void;
   onRefresh: () => Promise<void>;
   onNotify: (msg: string) => void;
 }) {
-  const { threads, accounts, onRefresh, onNotify } = props;
+  const { threads, accounts, onScheduleMeeting, onRefresh, onNotify } = props;
   const [selected, setSelected] = useState<EmailThread | null>(null);
   const [messages, setMessages] = useState<InboundMessage[]>([]);
   const [replyDraft, setReplyDraft] = useState("");
@@ -630,6 +631,14 @@ export function InboxView(props: {
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <h3 className="text-sm font-semibold">{selected.subject}</h3>
                 <div className="flex gap-1.5">
+                  {onScheduleMeeting && (
+                    <button
+                      onClick={onScheduleMeeting}
+                      className="rounded border border-hairline bg-canvas px-2 py-1 text-[10px] hover:border-accent"
+                    >
+                      + Schedule call
+                    </button>
+                  )}
                   <button
                     onClick={async () => {
                       await api.createTask(`Follow up on reply: ${selected.subject ?? "Thread"}`);

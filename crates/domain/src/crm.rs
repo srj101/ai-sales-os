@@ -104,3 +104,17 @@ pub struct Note {
     pub content: String,
     pub created_at: String,
 }
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Meeting {
+    pub id: String,
+    pub deal_id: Option<String>,
+    pub contact_id: Option<String>,
+    pub title: String,
+    pub scheduled_at: String,
+    pub duration_minutes: i64,
+    pub meeting_url: Option<String>,
+    pub status: String,
+    pub notes: Option<String>,
+    pub created_at: String,
+}

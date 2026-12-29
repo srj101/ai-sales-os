@@ -3,6 +3,7 @@ import { listen } from "@tauri-apps/api/event";
 import {
   BarChart3,
   Building2,
+  Calendar,
   FolderOpen,
   Globe,
   Inbox,
@@ -39,6 +40,7 @@ import type {
   EmailTemplate,
   EmailThread,
   Job,
+  Meeting,
   NavKey,
   Opportunity,
   OutboundMessage,
@@ -53,6 +55,7 @@ import type {
 import { DiscoveryView, OverviewView } from "./components/OverviewAndDiscovery";
 import { CompaniesView, ContactsView, OpportunitiesView } from "./components/IntelligenceViews";
 import { CampaignsView, InboxView } from "./components/OutreachViews";
+import { MeetingsView } from "./components/MeetingsView";
 import {
   AnalyticsView,
   AssetsView,
@@ -71,6 +74,7 @@ const NAV_ITEMS: { key: NavKey; label: string; sub: string; icon: typeof LayoutD
   { key: "campaigns", label: "Campaigns", sub: "Composer & sequences", icon: Send },
   { key: "inbox", label: "Unified Inbox", sub: "Replies & triage", icon: Inbox },
   { key: "pipeline", label: "Sales Pipeline", sub: "Deals & tasks", icon: Kanban },
+  { key: "meetings", label: "Meetings", sub: "Calendar & .ics", icon: Calendar },
   { key: "accounts", label: "Email Accounts", sub: "Gmail & SMTP", icon: Mail },
   { key: "domains", label: "Domains", sub: "DNS & health", icon: Globe },
   { key: "assets", label: "Asset Library", sub: "Portfolio & media", icon: FolderOpen },
@@ -113,6 +117,7 @@ export default function App() {
   const [sequences, setSequences] = useState<Sequence[]>([]);
   const [threads, setThreads] = useState<EmailThread[]>([]);
   const [deals, setDeals] = useState<Deal[]>([]);
+  const [meetings, setMeetings] = useState<Meeting[]>([]);
   const [tasks, setTasks] = useState<Task[]>([]);
   const [assets, setAssets] = useState<Asset[]>([]);
   const [services, setServices] = useState<ServiceOffering[]>([]);
@@ -143,6 +148,7 @@ export default function App() {
       seq,
       thr,
       dl,
+      mtg,
       tsk,
       ast,
       svc,
@@ -171,6 +177,7 @@ export default function App() {
       api.listSequences(),
       api.listThreads(),
       api.listDeals(),
+      api.listMeetings(),
       api.listTasks(),
       api.listAssets(),
       api.listServices(),
@@ -199,6 +206,7 @@ export default function App() {
     setSequences(seq);
     setThreads(thr);
     setDeals(dl);
+    setMeetings(mtg);
     setTasks(tsk);
     setAssets(ast);
     setServices(svc);
@@ -494,13 +502,28 @@ export default function App() {
             />
           )}
           {active === "inbox" && (
-            <InboxView threads={threads} accounts={accounts} onRefresh={refresh} onNotify={setNotice} />
+            <InboxView
+              threads={threads}
+              accounts={accounts}
+              onScheduleMeeting={() => setActive("meetings")}
+              onRefresh={refresh}
+              onNotify={setNotice}
+            />
           )}
           {active === "pipeline" && (
             <PipelineView
               companies={companies}
               deals={deals}
               tasks={tasks}
+              onRefresh={refresh}
+              onNotify={setNotice}
+            />
+          )}
+          {active === "meetings" && (
+            <MeetingsView
+              meetings={meetings}
+              contacts={contacts}
+              deals={deals}
               onRefresh={refresh}
               onNotify={setNotice}
             />

@@ -115,6 +115,13 @@ pub fn run() {
             commands::crm::list_assets,
             commands::crm::register_video_asset,
             commands::crm::import_asset_file,
+            commands::crm::schedule_meeting,
+            commands::crm::list_meetings,
+            commands::crm::update_meeting_status,
+            commands::crm::delete_meeting,
+            commands::crm::export_meeting_ics,
+            commands::crm::get_booking_link,
+            commands::crm::set_booking_link,
             // Jobs
             commands::jobs::list_jobs,
             commands::jobs::retry_job,

@@ -24,6 +24,7 @@ import type {
   GeneratedEmailDraft,
   InboundMessage,
   Job,
+  Meeting,
   Note,
   OllamaStatus,
   Opportunity,
@@ -311,6 +312,23 @@ export const api = {
     invoke<Asset>("register_video_asset", { name, externalUrl, thumbnailPath }),
   importAssetFile: (sourcePath: string, displayName?: string) =>
     invoke<Asset>("import_asset_file", { sourcePath, displayName }),
+  scheduleMeeting: (payload: {
+    title: string;
+    scheduledAt: string;
+    durationMinutes: number;
+    contactId?: string;
+    dealId?: string;
+    meetingUrl?: string;
+    notes?: string;
+  }) => invoke<Meeting>("schedule_meeting", payload),
+  listMeetings: () => call<Meeting[]>("list_meetings", undefined, []),
+  updateMeetingStatus: (id: string, status: string) =>
+    invoke<Meeting>("update_meeting_status", { id, status }),
+  deleteMeeting: (id: string) => invoke<void>("delete_meeting", { id }),
+  exportMeetingIcs: (meetingId: string) =>
+    invoke<[string, string]>("export_meeting_ics", { meetingId }),
+  getBookingLink: () => call<string | null>("get_booking_link", undefined, null),
+  setBookingLink: (url: string) => invoke<void>("set_booking_link", { url }),
 
   // Jobs & System
   listJobs: (limit = 25) => call<Job[]>("list_jobs", { limit }, []),

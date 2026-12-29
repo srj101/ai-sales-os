@@ -375,6 +375,19 @@ export interface Task {
   created_at: string;
 }
 
+export interface Meeting {
+  id: string;
+  deal_id: string | null;
+  contact_id: string | null;
+  title: string;
+  scheduled_at: string;
+  duration_minutes: number;
+  meeting_url: string | null;
+  status: string;
+  notes: string | null;
+  created_at: string;
+}
+
 export interface Note {
   id: string;
   entity_type: string;
@@ -472,6 +485,7 @@ export type NavKey =
   | "campaigns"
   | "inbox"
   | "pipeline"
+  | "meetings"
   | "accounts"
   | "domains"
   | "assets"
