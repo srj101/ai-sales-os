@@ -1,6 +1,8 @@
 mod enrichment_agent;
 mod export_sync;
 pub use export_sync::*;
+mod postgres_sync;
+pub use postgres_sync::*;
 use analytics::AnalyticsService;
 use asset_manager::AssetManagerService;
 use async_trait::async_trait;
@@ -904,6 +906,7 @@ impl AppServices {
         let sched_run_backup = allow_ollama_autostart; // production only
         tokio::spawn(async move {
             let mut last_inbox_bucket: u64 = 0;
+        let mut last_pg_sync_bucket: u64 = 0;
             loop {
                 let wait_secs = sched_interval.load(Ordering::SeqCst).max(30);
                 // 1) Daily automatic local SQLite backup while app is open (production only)
@@ -1005,6 +1008,12 @@ impl AppServices {
                         &sched_bus,
                     )
                     .await;
+                    // 7) Periodic Cloud Postgres mirror sync every 15 minutes (keeps durable off-machine backup)
+                    let pg_bucket = chrono::Utc::now().timestamp().max(0) as u64 / 900;
+                    if pg_bucket > last_pg_sync_bucket {
+                        last_pg_sync_bucket = pg_bucket;
+                        postgres_sync::maybe_run_periodic_postgres_sync(&sched_db, &sched_secrets).await;
+                    }
                     // 6) Periodic background IMAP inbox sync every 5 minutes (so replies auto-stop sequences!)
                     let inbox_bucket = chrono::Utc::now().timestamp().max(0) as u64 / 300;
                     if inbox_bucket > last_inbox_bucket {

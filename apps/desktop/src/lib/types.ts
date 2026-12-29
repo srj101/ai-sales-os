@@ -245,6 +245,32 @@ export interface EspSyncResult {
   errors: string[];
 }
 
+export interface PostgresSyncStatus {
+  configured: boolean;
+  auto_sync_enabled: boolean;
+  host_preview: string | null;
+  last_sync_at: string | null;
+  last_error: string | null;
+  companies_synced: number;
+  contacts_synced: number;
+  opportunities_synced: number;
+  total_rows_synced: number;
+}
+
+export interface PostgresSyncResult {
+  companies: number;
+  contacts: number;
+  opportunities: number;
+  research_reports: number;
+  email_verifications: number;
+  eligibility_checks: number;
+  consent_records: number;
+  suppressions: number;
+  crm_rows: number;
+  total_rows: number;
+  synced_at: string;
+}
+
 export interface EligibilityCheck {
   id: string;
   contact_id: string;

@@ -1,5 +1,7 @@
 use crate::state::AppState;
-use application::{ContactExportResult, EspSyncConfig, EspSyncResult};
+use application::{
+    ContactExportResult, EspSyncConfig, EspSyncResult, PostgresSyncResult, PostgresSyncStatus,
+};
 use tauri::State;
 
 #[tauri::command]
@@ -85,6 +87,52 @@ pub async fn sync_contacts_to_webhook(
     state
         .services
         .sync_contacts_to_webhook(&segment)
+        .await
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub async fn get_postgres_sync_status(
+    state: State<'_, AppState>,
+) -> Result<PostgresSyncStatus, String> {
+    state
+        .services
+        .get_postgres_sync_status()
+        .await
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub async fn save_postgres_sync_config(
+    postgres_url: Option<String>,
+    auto_sync_enabled: Option<bool>,
+    state: State<'_, AppState>,
+) -> Result<PostgresSyncStatus, String> {
+    state
+        .services
+        .save_postgres_sync_config(postgres_url, auto_sync_enabled)
+        .await
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub async fn sync_to_postgres_now(
+    state: State<'_, AppState>,
+) -> Result<PostgresSyncResult, String> {
+    state
+        .services
+        .sync_to_postgres_now()
+        .await
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub async fn restore_from_postgres_now(
+    state: State<'_, AppState>,
+) -> Result<PostgresSyncResult, String> {
+    state
+        .services
+        .restore_from_postgres_now()
         .await
         .map_err(|e| e.to_string())
 }

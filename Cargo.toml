@@ -28,7 +28,7 @@ members = [
 ]
 
 [workspace.package]
-version = "0.1.20"
+version = "0.1.21"
 edition = "2021"
 license = "LicenseRef-Proprietary"
 authors = ["srj101"]
@@ -67,7 +67,7 @@ tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter", "fmt"] }
 
 # Database
-sqlx = { version = "0.8", default-features = false, features = ["runtime-tokio", "sqlite", "migrate", "macros", "chrono", "uuid", "json"] }
+sqlx = { version = "0.8", default-features = false, features = ["runtime-tokio", "sqlite", "postgres", "tls-rustls-aws-lc-rs", "migrate", "macros", "chrono", "uuid", "json"] }
 
 # HTTP, HTML, Email, DNS, Security
 reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls"] }

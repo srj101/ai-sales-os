@@ -14,6 +14,7 @@ import type {
   OllamaStatus,
   PipelineMetric,
   PkceChallenge,
+  PostgresSyncStatus,
   ServiceOffering,
   SystemHealth,
   Task,
@@ -623,6 +624,15 @@ export function SettingsView(props: {
   const [ollama, setOllama] = useState<OllamaStatus | null>(null);
   const [ollamaBusy, setOllamaBusy] = useState(false);
 
+  // Cloud Postgres Mirror Sync state (URL stored strictly in macOS Keychain)
+  const [pgStatus, setPgStatus] = useState<PostgresSyncStatus | null>(null);
+  const [pgUrl, setPgUrl] = useState("");
+  const [pgBusy, setPgBusy] = useState<string | null>(null);
+
+  const refreshPg = () => {
+    api.getPostgresSyncStatus().then(setPgStatus).catch(() => {});
+  };
+
   // Agency Profile state (used by AI email writer & reply assistant)
   const [agencyName, setAgencyName] = useState("");
   const [agencyWebsite, setAgencyWebsite] = useState("");
@@ -642,6 +652,7 @@ export function SettingsView(props: {
 
   useEffect(() => {
     refreshOllama();
+    refreshPg();
     api
       .getAgencyProfile()
       .then((p) => {
@@ -768,6 +779,117 @@ export function SettingsView(props: {
         <p className="mt-2 text-[11px] text-muted">
           When auto-start is ON, AI Sales OS launches <span className="font-mono">ollama serve</span> only while the app is open and stops it cleanly on quit (no background daemon left behind).
         </p>
+      </div>
+
+      {/* Cloud Postgres Backup Sync (Prisma Postgres / any Postgres) */}
+      <div className="rounded-lg border border-hairline bg-surface p-4">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div>
+            <h2 className="text-sm font-semibold">Cloud Postgres Backup Mirror</h2>
+            <p className="mt-0.5 text-[11px] text-muted">
+              Mirrors all companies, contacts, opportunities, research reports, verifications, consent records, suppressions &amp; CRM data automatically every 15 minutes while the app is open. Connection URL is stored strictly in macOS Keychain.
+            </p>
+          </div>
+          <span
+            className={`rounded-full px-2.5 py-0.5 font-mono text-[10px] font-semibold ${
+              pgStatus?.configured
+                ? "bg-emerald-50 text-emerald-800"
+                : "bg-canvas text-muted"
+            }`}
+          >
+            {pgStatus?.configured ? `● connected (${pgStatus.host_preview ?? "postgres"})` : "not configured"}
+          </span>
+        </div>
+        <div className="mt-3 flex flex-wrap gap-2">
+          <input
+            type="password"
+            value={pgUrl}
+            onChange={(e) => setPgUrl(e.target.value)}
+            placeholder="postgres://user:pass@host:5432/postgres?sslmode=require (stored in Keychain)"
+            className="min-w-[280px] flex-1 rounded border border-hairline bg-canvas px-2.5 py-1.5 font-mono text-[11px]"
+          />
+          <button
+            disabled={!pgUrl.trim() || pgBusy !== null}
+            onClick={async () => {
+              setPgBusy("save");
+              try {
+                const st = await api.savePostgresSyncConfig(pgUrl.trim(), true);
+                setPgStatus(st);
+                setPgUrl("");
+                onNotify("Postgres backup URL saved securely in macOS Keychain.");
+              } catch (err) {
+                onNotify(`Failed saving Postgres URL: ${String(err)}`);
+              } finally {
+                setPgBusy(null);
+              }
+            }}
+            className="rounded bg-ink px-3 py-1.5 font-medium text-white hover:opacity-90 disabled:opacity-40"
+          >
+            Save to Keychain
+          </button>
+          <button
+            disabled={!pgStatus?.configured || pgBusy !== null}
+            onClick={async () => {
+              setPgBusy("sync");
+              try {
+                const res = await api.syncToPostgresNow();
+                refreshPg();
+                onNotify(
+                  `Synced to Postgres: ${res.companies} companies, ${res.contacts} contacts, ${res.opportunities} opportunities (${res.total_rows} total rows).`,
+                );
+              } catch (err) {
+                refreshPg();
+                onNotify(`Postgres sync failed: ${String(err)}`);
+              } finally {
+                setPgBusy(null);
+              }
+            }}
+            className="rounded bg-accent px-3 py-1.5 font-medium text-white hover:bg-blue-800 disabled:opacity-40"
+          >
+            {pgBusy === "sync" ? "Syncing..." : "Sync now"}
+          </button>
+          <button
+            disabled={!pgStatus?.configured || pgBusy !== null}
+            onClick={async () => {
+              setPgBusy("restore");
+              try {
+                const res = await api.restoreFromPostgresNow();
+                await onRefresh();
+                onNotify(
+                  `Restored missing records: ${res.companies} companies, ${res.contacts} contacts, ${res.suppressions} suppressions.`,
+                );
+              } catch (err) {
+                onNotify(`Restore failed: ${String(err)}`);
+              } finally {
+                setPgBusy(null);
+              }
+            }}
+            className="rounded border border-hairline bg-canvas px-3 py-1.5 font-medium hover:border-accent disabled:opacity-40"
+          >
+            {pgBusy === "restore" ? "Restoring..." : "Restore missing"}
+          </button>
+        </div>
+        {pgStatus && (
+          <div className="mt-2 flex flex-wrap items-center gap-4 font-mono text-[10px] text-muted">
+            <label className="inline-flex items-center gap-1.5 text-ink">
+              <input
+                type="checkbox"
+                checked={pgStatus.auto_sync_enabled}
+                onChange={async (e) => {
+                  const st = await api.savePostgresSyncConfig(undefined, e.target.checked);
+                  setPgStatus(st);
+                  onNotify(`Auto Postgres sync ${e.target.checked ? "enabled" : "paused"}.`);
+                }}
+              />
+              Auto-sync every 15 min
+            </label>
+            <span>Last sync: {pgStatus.last_sync_at ?? "never"}</span>
+            <span>Synced: {pgStatus.companies_synced} co · {pgStatus.contacts_synced} ct · {pgStatus.total_rows_synced} rows</span>
+            {pgStatus.last_error && (
+              <span className="text-red-700">Error: {pgStatus.last_error}</span>
+            )}
+          </div>
+        )}
       </div>
 
       {/* Discovery & People Search API Keys */}

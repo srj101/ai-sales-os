@@ -34,6 +34,8 @@ import type {
   OutboundMessage,
   PipelineMetric,
   PkceChallenge,
+  PostgresSyncResult,
+  PostgresSyncStatus,
   ResearchEvidence,
   ResearchReport,
   Sequence,
@@ -413,4 +415,23 @@ export const api = {
     invoke<EspSyncResult>("sync_contacts_to_sendpulse", { segment }),
   syncContactsToWebhook: (segment: string) =>
     invoke<EspSyncResult>("sync_contacts_to_webhook", { segment }),
+  getPostgresSyncStatus: () =>
+    call<PostgresSyncStatus>("get_postgres_sync_status", undefined, {
+      configured: false,
+      auto_sync_enabled: true,
+      host_preview: null,
+      last_sync_at: null,
+      last_error: null,
+      companies_synced: 0,
+      contacts_synced: 0,
+      opportunities_synced: 0,
+      total_rows_synced: 0,
+    }),
+  savePostgresSyncConfig: (postgresUrl?: string, autoSyncEnabled?: boolean) =>
+    invoke<PostgresSyncStatus>("save_postgres_sync_config", {
+      postgresUrl: postgresUrl ?? null,
+      autoSyncEnabled: autoSyncEnabled ?? null,
+    }),
+  syncToPostgresNow: () => invoke<PostgresSyncResult>("sync_to_postgres_now"),
+  restoreFromPostgresNow: () => invoke<PostgresSyncResult>("restore_from_postgres_now"),
 };
