@@ -203,6 +203,9 @@ export const api = {
   addSuppression: (email: string, reason: string) =>
     invoke<Suppression>("add_suppression", { email, reason }),
   listSuppressions: () => call<Suppression[]>("list_suppressions", { limit: 100 }, []),
+  getSendingPolicy: () => call<string>("get_sending_policy", undefined, "strict_consent"),
+  setSendingPolicy: (policy: "strict_consent" | "b2b_opt_out") =>
+    invoke<string>("set_sending_policy", { policy }),
 
   // Email Accounts, Gmail OAuth & Domains
   listEmailAccounts: () => call<EmailAccount[]>("list_email_accounts", undefined, []),

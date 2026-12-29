@@ -63,6 +63,8 @@ pub fn run() {
             commands::compliance::add_suppression,
             commands::compliance::list_suppressions,
             commands::compliance::record_consent,
+            commands::compliance::get_sending_policy,
+            commands::compliance::set_sending_policy,
             // Email, Domains, Campaigns, Composer, Sequences, Inbox
             commands::email::list_email_accounts,
             commands::email::connect_smtp,

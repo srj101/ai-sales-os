@@ -1842,6 +1842,14 @@ impl AppServices {
             .await
     }
 
+    pub async fn get_sending_policy(&self) -> String {
+        self.compliance.get_sending_policy().await
+    }
+
+    pub async fn set_sending_policy(&self, policy: &str) -> DomainResult<String> {
+        self.compliance.set_sending_policy(policy).await
+    }
+
     pub async fn list_suppressions(&self, limit: i64) -> DomainResult<Vec<Suppression>> {
         self.compliance.list_suppressions(limit).await
     }

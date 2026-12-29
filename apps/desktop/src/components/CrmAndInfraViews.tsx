@@ -628,6 +628,7 @@ export function SettingsView(props: {
   const [pgStatus, setPgStatus] = useState<PostgresSyncStatus | null>(null);
   const [pgUrl, setPgUrl] = useState("");
   const [pgBusy, setPgBusy] = useState<string | null>(null);
+  const [sendingPolicy, setSendingPolicy] = useState<"strict_consent" | "b2b_opt_out">("strict_consent");
 
   const refreshPg = () => {
     api.getPostgresSyncStatus().then(setPgStatus).catch(() => {});
@@ -653,6 +654,12 @@ export function SettingsView(props: {
   useEffect(() => {
     refreshOllama();
     refreshPg();
+    api
+      .getSendingPolicy()
+      .then((p) => {
+        if (p === "b2b_opt_out" || p === "strict_consent") setSendingPolicy(p);
+      })
+      .catch(() => {});
     api
       .getAgencyProfile()
       .then((p) => {
@@ -779,6 +786,35 @@ export function SettingsView(props: {
         <p className="mt-2 text-[11px] text-muted">
           When auto-start is ON, AI Sales OS launches <span className="font-mono">ollama serve</span> only while the app is open and stops it cleanly on quit (no background daemon left behind).
         </p>
+        <div className="mt-3 flex flex-wrap items-center justify-between gap-2 border-t border-hairline pt-3">
+          <div>
+            <div className="font-semibold">Outbound Sending Policy</div>
+            <div className="text-[11px] text-muted">
+              Suppressions, invalid/bounce blocking, opt-out footer, <span className="font-mono">List-Unsubscribe</span> &amp; draft approval locks always apply in both modes.
+            </div>
+          </div>
+          <select
+            value={sendingPolicy}
+            onChange={async (e) => {
+              const next = e.target.value as "strict_consent" | "b2b_opt_out";
+              try {
+                const saved = await api.setSendingPolicy(next);
+                setSendingPolicy(saved === "b2b_opt_out" ? "b2b_opt_out" : "strict_consent");
+                onNotify(
+                  saved === "b2b_opt_out"
+                    ? "Outbound policy set to B2B opt-out (verified non-suppressed contacts allowed; opt-out enforced)."
+                    : "Outbound policy set to Strict consent.",
+                );
+              } catch (err) {
+                onNotify(`Failed updating sending policy: ${String(err)}`);
+              }
+            }}
+            className="rounded border border-hairline bg-canvas px-2.5 py-1.5 font-mono text-[11px]"
+          >
+            <option value="b2b_opt_out">B2B opt-out policy (no consent row required)</option>
+            <option value="strict_consent">Strict consent (requires recorded basis)</option>
+          </select>
+        </div>
       </div>
 
       {/* Cloud Postgres Backup Sync (Prisma Postgres / any Postgres) */}

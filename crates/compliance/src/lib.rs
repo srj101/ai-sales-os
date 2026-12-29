@@ -1,4 +1,4 @@
-use database::{ComplianceRepo, Database};
+use database::{AgencyRepo, ComplianceRepo, Database};
 use domain::{
     new_id, now_iso, ConsentRecord, Contact, DomainError, DomainResult, EligibilityCheck,
     Jurisdiction, Suppression,
@@ -16,6 +16,44 @@ impl ComplianceService {
     pub fn new(db: Database) -> Self {
         let repo = ComplianceRepo::new(db.clone());
         Self { db, repo }
+    }
+
+    /// Returns the user-configured outbound sending policy: `"strict_consent"` (default) or `"b2b_opt_out"`.
+    pub async fn get_sending_policy(&self) -> String {
+        AgencyRepo::new(self.db.clone())
+            .get_setting("sending_policy")
+            .await
+            .ok()
+            .flatten()
+            .and_then(|v| v.as_str().map(str::to_string))
+            .filter(|s| s == "b2b_opt_out" || s == "strict_consent")
+            .unwrap_or_else(|| "strict_consent".into())
+    }
+
+    /// Persists the user-configured outbound sending policy and logs an audit entry.
+    pub async fn set_sending_policy(&self, policy: &str) -> DomainResult<String> {
+        let normalized = match policy.trim().to_ascii_lowercase().as_str() {
+            "b2b_opt_out" => "b2b_opt_out",
+            "strict_consent" => "strict_consent",
+            _ => {
+                return Err(DomainError::Validation(
+                    "sending_policy must be 'strict_consent' or 'b2b_opt_out'".into(),
+                ))
+            }
+        };
+        AgencyRepo::new(self.db.clone())
+            .set_setting("sending_policy", serde_json::json!(normalized))
+            .await?;
+        let _ = self
+            .db
+            .log_audit(
+                "sending_policy_changed",
+                Some("settings"),
+                None,
+                Some(serde_json::json!({ "policy": normalized })),
+            )
+            .await;
+        Ok(normalized.to_string())
     }
 
     pub async fn add_suppression(
@@ -91,11 +129,17 @@ impl ComplianceService {
             )
         } else {
             let consent = self.repo.has_valid_consent(email).await?;
+            let policy = self.get_sending_policy().await;
             match (jurisdiction, consent) {
                 (_, Some(c)) => (
                     "eligible",
                     c.legal_basis,
                     "valid documented consent or legal basis on file".to_string(),
+                ),
+                (_, None) if policy == "b2b_opt_out" => (
+                    "eligible",
+                    Some("b2b_opt_out_policy".to_string()),
+                    "user-configured B2B opt-out policy (opt-out footer + suppression enforced; no consent record claimed)".to_string(),
                 ),
                 (Jurisdiction::UsCanSpam, None) => (
                     "review_required",

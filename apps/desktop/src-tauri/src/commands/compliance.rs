@@ -55,3 +55,20 @@ pub async fn record_consent(
         .await
         .map_err(|e| e.to_string())
 }
+
+#[tauri::command]
+pub async fn get_sending_policy(state: State<'_, AppState>) -> Result<String, String> {
+    Ok(state.services.get_sending_policy().await)
+}
+
+#[tauri::command]
+pub async fn set_sending_policy(
+    policy: String,
+    state: State<'_, AppState>,
+) -> Result<String, String> {
+    state
+        .services
+        .set_sending_policy(&policy)
+        .await
+        .map_err(|e| e.to_string())
+}
