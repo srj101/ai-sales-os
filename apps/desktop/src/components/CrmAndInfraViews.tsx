@@ -597,6 +597,15 @@ export function SettingsView(props: {
   const [ollama, setOllama] = useState<OllamaStatus | null>(null);
   const [ollamaBusy, setOllamaBusy] = useState(false);
 
+  // Agency Profile state (used by AI email writer & reply assistant)
+  const [agencyName, setAgencyName] = useState("");
+  const [agencyWebsite, setAgencyWebsite] = useState("");
+  const [agencyDesc, setAgencyDesc] = useState("");
+  const [agencyPos, setAgencyPos] = useState("");
+  const [editingSvcId, setEditingSvcId] = useState<string | null>(null);
+  const [svcIcp, setSvcIcp] = useState("");
+  const [svcPricing, setSvcPricing] = useState("");
+
   const refreshOllama = async () => {
     try {
       setOllama(await api.getOllamaStatus());
@@ -607,6 +616,17 @@ export function SettingsView(props: {
 
   useEffect(() => {
     refreshOllama();
+    api
+      .getAgencyProfile()
+      .then((p) => {
+        if (p) {
+          setAgencyName(p.name);
+          setAgencyWebsite(p.website ?? "");
+          setAgencyDesc(p.description ?? "");
+          setAgencyPos(p.positioning ?? "");
+        }
+      })
+      .catch(() => {});
   }, []);
 
   const hasKeyForSource = (sourceType: string) =>
@@ -890,13 +910,92 @@ export function SettingsView(props: {
         )}
       </div>
 
+      {/* Agency Profile Knowledge Base */}
       <div className="rounded-lg border border-hairline bg-surface p-4">
-        <h3 className="text-sm font-semibold">Service categories ({services.length})</h3>
+        <h3 className="text-sm font-semibold">Agency Profile & Positioning (AI Knowledge Base)</h3>
+        <p className="mt-1 text-muted">
+          Tell AI Sales OS who you are so generated emails, follow-ups, and reply drafts pitch <strong>your</strong> actual capabilities truthfully.
+        </p>
+        <div className="mt-3 grid grid-cols-1 gap-2 sm:grid-cols-2">
+          <input value={agencyName} onChange={(e) => setAgencyName(e.target.value)} placeholder="Your agency / studio name" className="rounded border border-hairline bg-canvas px-2.5 py-1.5" />
+          <input value={agencyWebsite} onChange={(e) => setAgencyWebsite(e.target.value)} placeholder="https://youragency.com" className="rounded border border-hairline bg-canvas px-2.5 py-1.5 font-mono" />
+          <textarea value={agencyDesc} onChange={(e) => setAgencyDesc(e.target.value)} rows={2} placeholder="What you build & proven results..." className="rounded border border-hairline bg-canvas p-2 sm:col-span-2" />
+          <input value={agencyPos} onChange={(e) => setAgencyPos(e.target.value)} placeholder="Positioning / target clients / delivery style" className="rounded border border-hairline bg-canvas px-2.5 py-1.5 sm:col-span-2" />
+        </div>
+        <div className="mt-2 flex justify-end">
+          <button
+            onClick={async () => {
+              if (!agencyName.trim()) {
+                onNotify("Enter your agency name first.");
+                return;
+              }
+              await api.saveAgencyProfile({
+                name: agencyName.trim(),
+                website: agencyWebsite.trim() || undefined,
+                description: agencyDesc.trim() || undefined,
+                positioning: agencyPos.trim() || undefined,
+              });
+              onNotify("Saved agency profile for AI email & opportunity generation.");
+            }}
+            className="rounded bg-accent px-3 py-1.5 font-medium text-white hover:bg-blue-800"
+          >
+            Save agency profile
+          </button>
+        </div>
+      </div>
+
+      <div className="rounded-lg border border-hairline bg-surface p-4">
+        <h3 className="text-sm font-semibold">Service categories & ICPs ({services.length})</h3>
         <div className="mt-3 grid grid-cols-1 gap-2 sm:grid-cols-2">
           {services.map((s) => (
             <div key={s.id} className="rounded border border-hairline bg-canvas p-2.5">
-              <div className="font-medium">{s.name}</div>
+              <div className="flex items-start justify-between gap-2">
+                <div className="font-medium">{s.name}</div>
+                <button
+                  onClick={() => {
+                    if (editingSvcId === s.id) {
+                      setEditingSvcId(null);
+                    } else {
+                      setEditingSvcId(s.id);
+                      setSvcIcp(s.ideal_customer_profile ?? "");
+                      setSvcPricing(s.pricing_guidance ?? "");
+                    }
+                  }}
+                  className="text-[10px] text-accent hover:underline"
+                >
+                  {editingSvcId === s.id ? "Close" : "Edit ICP"}
+                </button>
+              </div>
               <div className="mt-0.5 text-[11px] text-muted">{s.description}</div>
+              {editingSvcId === s.id ? (
+                <div className="mt-2 space-y-1.5">
+                  <input value={svcIcp} onChange={(e) => setSvcIcp(e.target.value)} placeholder="Ideal customer profile..." className="w-full rounded border border-hairline bg-surface px-2 py-1 text-[11px]" />
+                  <input value={svcPricing} onChange={(e) => setSvcPricing(e.target.value)} placeholder="Pricing range (e.g. $5k-$15k)" className="w-full rounded border border-hairline bg-surface px-2 py-1 text-[11px]" />
+                  <button
+                    onClick={async () => {
+                      await api.updateService({
+                        id: s.id,
+                        description: s.description ?? undefined,
+                        idealCustomerProfile: svcIcp.trim() || undefined,
+                        pricingGuidance: svcPricing.trim() || undefined,
+                      });
+                      setEditingSvcId(null);
+                      onNotify(`Updated ICP & pricing for ${s.name}.`);
+                      await onRefresh();
+                    }}
+                    className="rounded bg-accent px-2.5 py-1 text-[10px] font-medium text-white"
+                  >
+                    Save ICP
+                  </button>
+                </div>
+              ) : (
+                (s.ideal_customer_profile || s.pricing_guidance) && (
+                  <div className="mt-1 font-mono text-[10px] text-teal-800">
+                    {s.ideal_customer_profile ? `ICP: ${s.ideal_customer_profile}` : ""}{" "}
+                    {s.pricing_guidance ? `· ${s.pricing_guidance}` : ""}
+                  </div>
+                )
+              )}
             </div>
           ))}
         </div>

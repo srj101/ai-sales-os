@@ -28,7 +28,7 @@ members = [
 ]
 
 [workspace.package]
-version = "0.1.8"
+version = "0.1.9"
 edition = "2021"
 license = "LicenseRef-Proprietary"
 authors = ["srj101"]
@@ -47,6 +47,7 @@ serde_json = "1"
 toml = "0.8"
 validator = { version = "0.19", features = ["derive"] }
 csv = "1"
+calamine = "0.41"
 
 # Time, IDs, hashing, errors
 chrono = { version = "0.4", features = ["serde"] }

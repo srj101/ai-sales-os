@@ -277,6 +277,74 @@ impl DiscoveryProvider for PublicJsonFeedProvider {
     }
 }
 
+/// Reads an `.xlsx`/`.xls` spreadsheet using `calamine` and maps columns to `DiscoveredCompany`.
+pub fn parse_xlsx_companies(path: &std::path::Path) -> DomainResult<Vec<DiscoveredCompany>> {
+    use calamine::{open_workbook_auto, Data, Reader};
+
+    let mut workbook = open_workbook_auto(path)
+        .map_err(|e| DomainError::Storage(format!("failed opening spreadsheet: {e}")))?;
+    let sheet_names = workbook.sheet_names().to_owned();
+    let Some(first_sheet) = sheet_names.first() else {
+        return Ok(vec![]);
+    };
+    let range = workbook
+        .worksheet_range(first_sheet)
+        .map_err(|e| DomainError::Storage(format!("failed reading sheet '{first_sheet}': {e}")))?;
+
+    let cell_to_str = |d: &Data| -> String {
+        match d {
+            Data::String(s) => s.trim().to_string(),
+            Data::Float(f) => f.to_string(),
+            Data::Int(i) => i.to_string(),
+            Data::Bool(b) => b.to_string(),
+            _ => String::new(),
+        }
+    };
+
+    let mut rows = range.rows();
+    let Some(header_row) = rows.next() else {
+        return Ok(vec![]);
+    };
+    let headers: Vec<String> = header_row
+        .iter()
+        .map(|c| cell_to_str(c).to_ascii_lowercase())
+        .collect();
+    let find_col = |keys: &[&str]| headers.iter().position(|h| keys.iter().any(|k| h.contains(k)));
+    let col_name = find_col(&["name", "company"]).unwrap_or(0);
+    let col_web = find_col(&["website", "url", "domain"]);
+    let col_desc = find_col(&["description", "summary", "notes"]);
+    let col_ind = find_col(&["industry", "category"]);
+    let col_country = find_col(&["country"]);
+    let col_city = find_col(&["city"]);
+    let col_size = find_col(&["employee", "size"]);
+
+    let mut out = Vec::new();
+    for row in rows {
+        let name = row.get(col_name).map(cell_to_str).unwrap_or_default();
+        if name.is_empty() {
+            continue;
+        }
+        let get_opt = |col: Option<usize>| {
+            col.and_then(|i| row.get(i))
+                .map(cell_to_str)
+                .filter(|s| !s.is_empty())
+        };
+        out.push(DiscoveredCompany {
+            name,
+            website: get_opt(col_web),
+            description: get_opt(col_desc),
+            industry: get_opt(col_ind),
+            country: get_opt(col_country),
+            city: get_opt(col_city),
+            employee_range: get_opt(col_size),
+            source_url: Some(path.display().to_string()),
+            source_type: "xlsx_import".into(),
+            evidence_json: None,
+        });
+    }
+    Ok(out)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

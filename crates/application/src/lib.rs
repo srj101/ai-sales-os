@@ -7,22 +7,23 @@ use compliance::ComplianceService;
 use contact_intelligence::ContactIntelligenceService;
 use crawler::{PlaywrightSidecar, WebCrawler};
 use crm::CrmService;
+pub use ai_engine::GeneratedEmailDraft;
 pub use database::CuratedLead;
 use database::{AgencyRepo, CompanyRepo, ContactRepo, CrmRepo, Database, EmailRepo, JobRepo, ResearchRepo};
 use discovery::{
     discover_github_orgs, discover_hn_algolia, discover_osm_overpass, discover_wikidata_companies,
-    next_market_and_industry, score_lead_quality, BraveSearchProvider, DiscoveryService,
-    GooglePlacesProvider, GoogleSearchCseProvider, LeadQualityPolicy, MarketLocation,
-    PublicJsonFeedProvider, SerperSearchProvider,
+    next_market_and_industry, parse_xlsx_companies, score_lead_quality, BraveSearchProvider,
+    DiscoveryService, GooglePlacesProvider, GoogleSearchCseProvider, LeadQualityPolicy,
+    MarketLocation, PublicJsonFeedProvider, SerperSearchProvider,
 };
 use domain::{
-    new_id, now_iso, ActivityFeedItem, AiProviderConfig, Asset, Campaign, CampaignMetric, Company,
-    ConsentRecord, Contact, DashboardSummary, Deal, DiscoveryRequest, DiscoveryRun, DiscoverySource,
-    DnsCheck, DomainError, DomainRecord, DomainResult, EligibilityCheck,
-    EmailAccount, EmailTemplate, EmailThread, EmailVerificationRecord, InboundMessage, Job, Note,
-    Opportunity, OutboundMessage, PipelineMetric, ReplyCategory, ResearchEvidence, ResearchReport,
-    SecretStore, SendResult, Sequence, SequenceEnrollment, SequenceStep, ServiceOffering,
-    Suppression, SystemHealth, Task, WorkerStatusSnapshot,
+    new_id, now_iso, ActivityFeedItem, AgencyProfile, AiProviderConfig, Asset, Campaign,
+    CampaignMetric, Company, ConsentRecord, Contact, DashboardSummary, Deal, DiscoveryRequest,
+    DiscoveryRun, DiscoverySource, DnsCheck, DomainError, DomainRecord, DomainResult,
+    EligibilityCheck, EmailAccount, EmailTemplate, EmailThread, EmailVerificationRecord,
+    InboundMessage, Job, Note, Opportunity, OutboundMessage, PipelineMetric, ReplyCategory,
+    ResearchEvidence, ResearchReport, SecretStore, SendResult, Sequence, SequenceEnrollment,
+    SequenceStep, ServiceOffering, Suppression, SystemHealth, Task, WorkerStatusSnapshot,
 };
 use domain_health::DomainHealthService;
 use email_engine::{
@@ -837,17 +838,35 @@ impl AppServices {
             .max(120);
         let discovery_interval_secs = Arc::new(AtomicU64::new(saved_interval));
 
-        // Continuous app-open-only lead discovery + auto-verification + legal compliance sweep.
+        // Continuous app-open-only lead discovery + auto-verification + legal compliance sweep
+        // + automated sequence runner + periodic IMAP inbox sync + daily local backup.
         let sched_repo = agency_repo.clone();
         let sched_sup = supervisor.clone();
         let sched_db = db.clone();
+        let sched_secrets = secrets.clone();
+        let sched_bus = bus.clone();
+        let sched_backups = paths.backups_dir.clone();
         let sched_interval = discovery_interval_secs.clone();
         let sched_cancel = supervisor.cancel_token();
+        let sched_run_backup = allow_ollama_autostart; // production only
         tokio::spawn(async move {
+            let mut last_inbox_bucket: u64 = 0;
             loop {
                 let wait_secs = sched_interval.load(Ordering::SeqCst).max(30);
+                // 1) Daily automatic local SQLite backup while app is open (production only)
+                if sched_run_backup {
+                    let today = chrono::Utc::now().format("%Y-%m-%d").to_string();
+                    let daily_file = sched_backups.join(format!("daily-{today}.sqlite"));
+                    if !daily_file.exists() {
+                        if let Err(e) = sched_db.backup_to(&daily_file).await {
+                            tracing::warn!("daily auto-backup skipped: {e}");
+                        } else {
+                            tracing::info!("created daily local SQLite backup at {}", daily_file.display());
+                        }
+                    }
+                }
                 if !sched_sup.is_global_paused() {
-                    // Auto-sweep any unverified contacts (old or new) for bounce check + legal check
+                    // 2) Auto-sweep any unverified contacts (old or new) for bounce check + legal check
                     let ct_repo = ContactRepo::new(sched_db.clone());
                     if let Ok(unverified) = ct_repo.list_unverified_with_email(20).await {
                         for ct in unverified {
@@ -865,11 +884,117 @@ impl AppServices {
                             }
                         }
                     }
-                    // Also evaluate legal eligibility for any verified contacts missing an eligibility record
+                    // 3) Evaluate legal eligibility for any verified contacts missing an eligibility record
                     let compliance_bg = ComplianceService::new(sched_db.clone());
                     if let Ok(missing_elig) = ct_repo.list_verified_without_eligibility(30).await {
                         for ct in missing_elig {
                             let _ = compliance_bg.evaluate_eligibility(&ct, None).await;
+                        }
+                    }
+                    // 4) Automated multi-step sequence runner (creates approval-locked follow-up drafts safely)
+                    if !sched_sup.is_sending_paused() {
+                        let em_repo = EmailRepo::new(sched_db.clone());
+                        let now_s = now_iso();
+                        if let Ok(due) = em_repo.list_due_enrollments(&now_s, 15).await {
+                            let accounts = em_repo.list_accounts().await.unwrap_or_default();
+                            let default_acct = accounts.iter().find(|a| a.status == "ready" || a.status == "configured");
+                            for enr in due {
+                                let steps = em_repo.list_sequence_steps(&enr.sequence_id).await.unwrap_or_default();
+                                let next_idx = enr.current_step + 1;
+                                let Some(step) = steps.iter().find(|s| s.step_order == next_idx).cloned() else {
+                                    let _ = em_repo.advance_enrollment(&enr.id, enr.current_step, "completed", None).await;
+                                    continue;
+                                };
+                                let Ok(contact) = ct_repo.get(&enr.contact_id).await else {
+                                    let _ = em_repo.advance_enrollment(&enr.id, enr.current_step, "stopped_missing_contact", None).await;
+                                    continue;
+                                };
+                                let check = compliance_bg.evaluate_eligibility(&contact, None).await;
+                                if check.as_ref().map(|c| c.result == "blocked").unwrap_or(true) {
+                                    let _ = em_repo.advance_enrollment(&enr.id, enr.current_step, "stopped_compliance", None).await;
+                                    continue;
+                                }
+                                if let Some(acct) = default_acct {
+                                    let cfg_v: serde_json::Value = step
+                                        .configuration_json
+                                        .as_deref()
+                                        .and_then(|s| serde_json::from_str(s).ok())
+                                        .unwrap_or_default();
+                                    let subj = cfg_v["subject"]
+                                        .as_str()
+                                        .unwrap_or("Quick follow-up")
+                                        .to_string();
+                                    let body = cfg_v["body"]
+                                        .as_str()
+                                        .unwrap_or("Just following up on my previous note — let me know if this is worth a quick chat. Reply stop anytime.")
+                                        .to_string();
+                                    let email_svc = EmailService::new(sched_db.clone());
+                                    let _ = email_svc
+                                        .create_draft(None, contact.id.clone(), acct.id.clone(), subj, body.clone(), Some(format!("<p>{body}</p>")))
+                                        .await;
+                                }
+                                let next_at = (chrono::Utc::now() + chrono::Duration::seconds(step.delay_seconds.max(86_400))).to_rfc3339();
+                                let _ = em_repo.advance_enrollment(&enr.id, next_idx, "active", Some(&next_at)).await;
+                                sched_bus.emit(
+                                    events::JOB_PROGRESS,
+                                    serde_json::json!({ "stage": "sequence_draft_created", "enrollment_id": enr.id, "step": next_idx }),
+                                );
+                            }
+                        }
+                    }
+                    // 5) Periodic background IMAP inbox sync every 5 minutes (so replies auto-stop sequences!)
+                    let inbox_bucket = chrono::Utc::now().timestamp().max(0) as u64 / 300;
+                    if inbox_bucket > last_inbox_bucket {
+                        last_inbox_bucket = inbox_bucket;
+                        let em_repo = EmailRepo::new(sched_db.clone());
+                        if let Ok(accounts) = em_repo.list_accounts().await {
+                            for acct in accounts.into_iter().filter(|a| a.imap_host.is_some()) {
+                                if let (Some(host), Some(kc_ref)) = (acct.imap_host.clone(), acct.keychain_reference.clone()) {
+                                    let port = acct.imap_port.unwrap_or(993) as u16;
+                                    let cfg = ImapConfig {
+                                        host,
+                                        port,
+                                        username: acct.email_address.clone(),
+                                        keychain_reference: kc_ref,
+                                    };
+                                    if let Ok(client) = ImapSyncClient::from_secret_store(cfg, sched_secrets.as_ref()) {
+                                        if let Ok(msgs) = client.fetch_unseen(10).await {
+                                            let inbox_svc = InboxService::new(sched_db.clone());
+                                            for msg in msgs {
+                                                let thread_id = format!("imap-{}", msg.uid);
+                                                let th = EmailThread {
+                                                    id: thread_id.clone(),
+                                                    contact_id: em_repo.find_contact_id_by_email(&msg.from).await.ok().flatten(),
+                                                    provider_thread_id: Some(msg.message_id.clone()),
+                                                    subject: Some(msg.subject.clone()),
+                                                    last_message_at: Some(msg.received_at.clone()),
+                                                    status: "open".into(),
+                                                };
+                                                let inbound = InboundMessage {
+                                                    id: new_id(),
+                                                    thread_id,
+                                                    provider_message_id: msg.message_id,
+                                                    sender: Some(msg.from),
+                                                    recipient: Some(acct.email_address.clone()),
+                                                    subject: Some(msg.subject),
+                                                    body_text: Some(msg.body_text),
+                                                    body_html: None,
+                                                    received_at: msg.received_at,
+                                                    classification: None,
+                                                    classification_confidence: None,
+                                                    requires_review: true,
+                                                };
+                                                if let Ok((cat, _)) = inbox_svc.ingest_reply(&th, inbound).await {
+                                                    sched_bus.emit(
+                                                        events::EMAIL_REPLY_RECEIVED,
+                                                        serde_json::json!({ "category": cat.as_str(), "account": acct.email_address }),
+                                                    );
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
                         }
                     }
                 }
@@ -1124,6 +1249,170 @@ impl AppServices {
 
     pub async fn list_services(&self) -> DomainResult<Vec<ServiceOffering>> {
         self.agency_repo.list_services().await
+    }
+
+    pub async fn update_service(
+        &self,
+        id: String,
+        description: Option<String>,
+        ideal_customer_profile: Option<String>,
+        pricing_guidance: Option<String>,
+        proof_points_json: Option<String>,
+    ) -> DomainResult<()> {
+        self.agency_repo
+            .update_service(
+                &id,
+                description.as_deref(),
+                ideal_customer_profile.as_deref(),
+                pricing_guidance.as_deref(),
+                proof_points_json.as_deref(),
+            )
+            .await
+    }
+
+    pub async fn get_agency_profile(&self) -> DomainResult<Option<AgencyProfile>> {
+        self.agency_repo.get_agency_profile().await
+    }
+
+    pub async fn save_agency_profile(
+        &self,
+        name: String,
+        website: Option<String>,
+        description: Option<String>,
+        positioning: Option<String>,
+    ) -> DomainResult<AgencyProfile> {
+        let existing = self.agency_repo.get_agency_profile().await?;
+        let now = now_iso();
+        let profile = AgencyProfile {
+            id: existing.as_ref().map(|p| p.id.clone()).unwrap_or_else(|| "default-agency".into()),
+            name,
+            website,
+            description,
+            positioning,
+            created_at: existing.map(|p| p.created_at).unwrap_or_else(|| now.clone()),
+            updated_at: now,
+        };
+        self.agency_repo.upsert_agency_profile(&profile).await?;
+        Ok(profile)
+    }
+
+    pub async fn import_companies_xlsx(&self, file_path: &str) -> DomainResult<(usize, usize)> {
+        let path = std::path::Path::new(file_path);
+        let records = parse_xlsx_companies(path)?;
+        let (_companies, created, dedup) = self.discovery.ingest_batch(&records, None).await?;
+        Ok((created, dedup))
+    }
+
+    pub async fn generate_email_draft(&self, contact_id: &str) -> DomainResult<ai_engine::GeneratedEmailDraft> {
+        let contact = self.contact_repo.get(contact_id).await?;
+        let company = self.company_repo.get(&contact.company_id).await?;
+        let agency = self.agency_repo.get_agency_profile().await?;
+        let services = self.agency_repo.list_services().await.unwrap_or_default();
+        let agency_ctx = match agency {
+            Some(a) => format!(
+                "{} — {} ({})",
+                a.name,
+                a.description.unwrap_or_default(),
+                a.positioning.unwrap_or_default()
+            ),
+            None => {
+                let svc_names: Vec<String> = services.iter().take(4).map(|s| s.name.clone()).collect();
+                format!("Software & AI Services Agency offering: {}", svc_names.join(", "))
+            }
+        };
+        let enrich = build_enrichment_config(
+            &self.db,
+            &self.secrets,
+            self.local_ai_enabled.load(Ordering::SeqCst),
+        )
+        .await;
+        let cloud_ref = enrich
+            .cloud_llm
+            .as_ref()
+            .map(|(n, u, k, m)| (n.as_str(), u.as_str(), k.as_str(), m.as_str()));
+        let draft = ai_engine::generate_outreach_draft(
+            cloud_ref,
+            enrich.allow_local_ollama,
+            &agency_ctx,
+            contact.full_name.as_deref().unwrap_or("there"),
+            &company.name,
+            company.pain_point.as_deref().unwrap_or("Potential opportunity to automate repetitive workflows."),
+            company.pitch_summary.as_deref().unwrap_or("Offer a short discovery audit to explore practical quick wins."),
+            company.buyer_reason.as_deref().unwrap_or("Active B2B company website"),
+        )
+        .await;
+        Ok(draft)
+    }
+
+    pub async fn generate_reply_draft(
+        &self,
+        inbound_subject: &str,
+        inbound_body: &str,
+        classification: &str,
+    ) -> DomainResult<ai_engine::GeneratedEmailDraft> {
+        let agency = self.agency_repo.get_agency_profile().await?;
+        let agency_ctx = agency
+            .map(|a| format!("{} — {}", a.name, a.description.unwrap_or_default()))
+            .unwrap_or_else(|| "Software & AI Automation Services Agency".into());
+        let enrich = build_enrichment_config(
+            &self.db,
+            &self.secrets,
+            self.local_ai_enabled.load(Ordering::SeqCst),
+        )
+        .await;
+        let cloud_ref = enrich
+            .cloud_llm
+            .as_ref()
+            .map(|(n, u, k, m)| (n.as_str(), u.as_str(), k.as_str(), m.as_str()));
+        Ok(ai_engine::generate_reply_draft(
+            cloud_ref,
+            enrich.allow_local_ollama,
+            &agency_ctx,
+            inbound_subject,
+            inbound_body,
+            classification,
+        )
+        .await)
+    }
+
+    pub async fn send_test_email(
+        &self,
+        account_id: &str,
+        to_email: &str,
+        subject: &str,
+        text_body: &str,
+        html_body: Option<String>,
+    ) -> DomainResult<SendResult> {
+        use domain::{EmailProvider, OutboundEmailPayload};
+        let acct = self.email_repo.get_account(account_id).await?;
+        let kc_ref = acct
+            .keychain_reference
+            .ok_or_else(|| DomainError::Security("email account missing Keychain reference".into()))?;
+        let req = OutboundEmailPayload {
+            from_email: acct.email_address.clone(),
+            to_email: to_email.trim().to_string(),
+            reply_to: None,
+            subject: format!("[TEST] {subject}"),
+            text_body: text_body.to_string(),
+            html_body,
+            message_id_header: None,
+        };
+        if acct.provider_type == "gmail_oauth" {
+            let provider = GmailApiProvider::from_secret_store(&kc_ref, self.secrets.as_ref())?;
+            provider.send(req).await
+        } else {
+            let host = acct
+                .smtp_host
+                .ok_or_else(|| DomainError::Validation("account missing smtp_host".into()))?;
+            let port = acct.smtp_port.unwrap_or(587) as u16;
+            let cfg = SmtpConfig::from_account(host, port, acct.email_address, kc_ref);
+            let provider = SmtpEmailProvider::from_secret_store(cfg, self.secrets.as_ref())?;
+            provider.send(req).await
+        }
+    }
+
+    pub async fn delete_sequence_step(&self, step_id: &str) -> DomainResult<()> {
+        self.email_repo.delete_sequence_step(step_id).await
     }
 
     // --- Discovery, Companies, Research, Opportunities ---

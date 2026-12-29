@@ -396,11 +396,32 @@ export interface Asset {
   created_at: string;
 }
 
+export interface AgencyProfile {
+  id: string;
+  name: string;
+  website: string | null;
+  description: string | null;
+  positioning: string | null;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface GeneratedEmailDraft {
+  subject: string;
+  text_body: string;
+  html_body: string;
+  critic_notes: string[];
+  used_provider: string;
+}
+
 export interface ServiceOffering {
   id: string;
   name: string;
   category: string;
   description: string | null;
+  ideal_customer_profile: string | null;
+  pricing_guidance: string | null;
+  proof_points_json: string | null;
   active: boolean;
 }
 

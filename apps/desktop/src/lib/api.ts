@@ -1,6 +1,7 @@
 import { invoke } from "@tauri-apps/api/core";
 import type {
   ActivityFeedItem,
+  AgencyProfile,
   AiProviderConfig,
   Asset,
   Campaign,
@@ -20,6 +21,7 @@ import type {
   EmailAccount,
   EmailTemplate,
   EmailThread,
+  GeneratedEmailDraft,
   InboundMessage,
   Job,
   Note,
@@ -117,6 +119,8 @@ export const api = {
   // Discovery, Companies, Research, Opportunities
   importCompaniesCsv: (csvContent: string) =>
     call<[number, number]>("import_companies_csv", { csvContent }, [0, 0]),
+  importCompaniesXlsx: (filePath: string) =>
+    invoke<[number, number]>("import_companies_xlsx", { filePath }),
   listDiscoveryRuns: () => call<DiscoveryRun[]>("list_discovery_runs", { limit: 25 }, []),
   listDiscoverySources: () => call<DiscoverySource[]>("list_discovery_sources", undefined, []),
   saveDiscoverySource: (payload: {
@@ -267,8 +271,16 @@ export const api = {
     invoke<Sequence>("create_sequence", { campaignId, name }),
   listSequences: (campaignId?: string) =>
     call<Sequence[]>("list_sequences", { campaignId: campaignId ?? null }, []),
-  addSequenceStep: (sequenceId: string, stepOrder: number, actionType: string, delaySeconds: number) =>
-    invoke<SequenceStep>("add_sequence_step", { sequenceId, stepOrder, actionType, delaySeconds, configurationJson: null }),
+  addSequenceStep: (sequenceId: string, stepOrder: number, actionType: string, delaySeconds: number, configurationJson?: string) =>
+    invoke<SequenceStep>("add_sequence_step", { sequenceId, stepOrder, actionType, delaySeconds, configurationJson: configurationJson ?? null }),
+  deleteSequenceStep: (stepId: string) =>
+    invoke<void>("delete_sequence_step", { stepId }),
+  generateEmailDraft: (contactId: string) =>
+    invoke<GeneratedEmailDraft>("generate_email_draft", { contactId }),
+  generateReplyDraft: (inboundSubject: string, inboundBody: string, classification: string) =>
+    invoke<GeneratedEmailDraft>("generate_reply_draft", { inboundSubject, inboundBody, classification }),
+  sendTestEmail: (accountId: string, toEmail: string, subject: string, textBody: string, htmlBody?: string) =>
+    invoke("send_test_email", { accountId, toEmail, subject, textBody, htmlBody: htmlBody ?? null }),
   listSequenceSteps: (sequenceId: string) =>
     call<SequenceStep[]>("list_sequence_steps", { sequenceId }, []),
   enrollContact: (sequenceId: string, contactId: string) =>
@@ -330,6 +342,20 @@ export const api = {
     }),
   startOllamaNow: () => invoke<OllamaStatus>("start_ollama_now"),
   stopOllamaNow: () => invoke<OllamaStatus>("stop_ollama_now"),
+  getAgencyProfile: () => call<AgencyProfile | null>("get_agency_profile", undefined, null),
+  saveAgencyProfile: (payload: {
+    name: string;
+    website?: string;
+    description?: string;
+    positioning?: string;
+  }) => invoke<AgencyProfile>("save_agency_profile", payload),
+  updateService: (payload: {
+    id: string;
+    description?: string;
+    idealCustomerProfile?: string;
+    pricingGuidance?: string;
+    proofPointsJson?: string;
+  }) => invoke<void>("update_service", payload),
   saveDiscoveryApiKey: (sourceType: string, name: string, apiKey: string) =>
     invoke<DiscoverySource>("save_discovery_api_key", { sourceType, name, apiKey }),
 };

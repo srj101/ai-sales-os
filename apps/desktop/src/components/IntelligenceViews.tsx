@@ -332,10 +332,11 @@ export function ContactsView(props: {
   companies: Company[];
   contacts: Contact[];
   suppressions: Suppression[];
+  onDraftForContact?: (contactId: string) => void;
   onRefresh: () => Promise<void>;
   onNotify: (msg: string) => void;
 }) {
-  const { companies, contacts, suppressions, onRefresh, onNotify } = props;
+  const { companies, contacts, suppressions, onDraftForContact, onRefresh, onNotify } = props;
   const [fullName, setFullName] = useState("");
   const [jobTitle, setJobTitle] = useState("CTO");
   const [email, setEmail] = useState("");
@@ -609,21 +610,31 @@ export function ContactsView(props: {
                       </div>
                     </td>
                     <td className="px-3 py-2 text-right">
-                      {l.email && (
-                        <button
-                          onClick={async () => {
-                            try {
-                              await navigator.clipboard.writeText(l.email!);
-                              onNotify(`Copied ${l.email}`);
-                            } catch {
-                              onNotify(l.email!);
-                            }
-                          }}
-                          className="rounded border border-hairline bg-canvas px-2 py-0.5 text-[10px] hover:border-accent hover:text-accent"
-                        >
-                          Copy
-                        </button>
-                      )}
+                      <div className="inline-flex gap-1">
+                        {onDraftForContact && l.signal !== "red" && (
+                          <button
+                            onClick={() => onDraftForContact(l.contact_id)}
+                            className="rounded bg-accent px-2 py-0.5 text-[10px] font-medium text-white hover:bg-blue-800"
+                          >
+                            Draft
+                          </button>
+                        )}
+                        {l.email && (
+                          <button
+                            onClick={async () => {
+                              try {
+                                await navigator.clipboard.writeText(l.email!);
+                                onNotify(`Copied ${l.email}`);
+                              } catch {
+                                onNotify(l.email!);
+                              }
+                            }}
+                            className="rounded border border-hairline bg-canvas px-2 py-0.5 text-[10px] hover:border-accent hover:text-accent"
+                          >
+                            Copy
+                          </button>
+                        )}
+                      </div>
                     </td>
                   </tr>
                 ))

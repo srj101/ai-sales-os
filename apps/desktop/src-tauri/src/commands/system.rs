@@ -82,6 +82,48 @@ pub async fn save_discovery_api_key(
 }
 
 #[tauri::command]
+pub async fn get_agency_profile(
+    state: State<'_, AppState>,
+) -> Result<Option<domain::AgencyProfile>, String> {
+    state
+        .services
+        .get_agency_profile()
+        .await
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub async fn save_agency_profile(
+    name: String,
+    website: Option<String>,
+    description: Option<String>,
+    positioning: Option<String>,
+    state: State<'_, AppState>,
+) -> Result<domain::AgencyProfile, String> {
+    state
+        .services
+        .save_agency_profile(name, website, description, positioning)
+        .await
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub async fn update_service(
+    id: String,
+    description: Option<String>,
+    ideal_customer_profile: Option<String>,
+    pricing_guidance: Option<String>,
+    proof_points_json: Option<String>,
+    state: State<'_, AppState>,
+) -> Result<(), String> {
+    state
+        .services
+        .update_service(id, description, ideal_customer_profile, pricing_guidance, proof_points_json)
+        .await
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
 pub async fn open_external_url(url: String, state: State<'_, AppState>) -> Result<(), String> {
     state
         .services

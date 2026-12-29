@@ -31,11 +31,24 @@ if [[ ! -f "$DMG" ]]; then
 fi
 
 echo "==> Installing updated ${APP_NAME}.app to /Applications..."
+if pgrep -f "${APP_NAME}.app/Contents/MacOS/ai-sales-os-desktop" >/dev/null 2>&1; then
+  echo "==> Closing running ${APP_NAME} gracefully before updating..."
+  osascript -e "tell application \"${APP_NAME}\" to quit" >/dev/null 2>&1 || true
+  for _ in 1 2 3 4 5; do
+    if ! pgrep -f "${APP_NAME}.app/Contents/MacOS/ai-sales-os-desktop" >/dev/null 2>&1; then
+      break
+    fi
+    sleep 1
+  done
+  pkill -f "${APP_NAME}.app/Contents/MacOS/ai-sales-os-desktop" >/dev/null 2>&1 || true
+fi
 hdiutil attach "$DMG" -mountpoint "$MOUNT" -nobrowse -quiet
 rm -rf "/Applications/${APP_NAME}.app"
 ditto "$MOUNT/${APP_NAME}.app" "/Applications/${APP_NAME}.app"
 hdiutil detach "$MOUNT" -quiet
 rmdir "$MOUNT"
+touch "/Applications/${APP_NAME}.app"
+open -a "${APP_NAME}" || true
 
 echo "==> Generating SHA-256 checksum..."
 (cd "$(dirname "$DMG")" && shasum -a 256 "$(basename "$DMG")") > "$CHECKSUM_FILE"

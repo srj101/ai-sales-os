@@ -1,5 +1,5 @@
-import { useState } from "react";
-import { Check, Lock, Monitor, RefreshCw, Send, Smartphone, Video } from "lucide-react";
+import { useEffect, useState } from "react";
+import { Check, Lock, Monitor, RefreshCw, Send, Smartphone, Sparkles, Trash2, Video } from "lucide-react";
 import { api } from "../lib/api";
 import type {
   Campaign,
@@ -11,6 +11,7 @@ import type {
   InboundMessage,
   OutboundMessage,
   Sequence,
+  SequenceStep,
 } from "../lib/types";
 
 export function CampaignsView(props: {
@@ -20,10 +21,21 @@ export function CampaignsView(props: {
   sequences: Sequence[];
   contacts: Contact[];
   accounts: EmailAccount[];
+  preselectedContactId?: string | null;
   onRefresh: () => Promise<void>;
   onNotify: (msg: string) => void;
 }) {
-  const { campaigns, templates, drafts, sequences, contacts, accounts, onRefresh, onNotify } = props;
+  const {
+    campaigns,
+    templates,
+    drafts,
+    sequences,
+    contacts,
+    accounts,
+    preselectedContactId,
+    onRefresh,
+    onNotify,
+  } = props;
   const [campName, setCampName] = useState("");
   const [subject, setSubject] = useState("Quick automation idea for {{company}}");
   const [textBody, setTextBody] = useState(
@@ -34,14 +46,60 @@ export function CampaignsView(props: {
   );
   const [previewMode, setPreviewMode] = useState<"desktop" | "mobile">("desktop");
   const [checkResult, setCheckResult] = useState<ContentCheckResult | null>(null);
-  const [contactId, setContactId] = useState("");
+  const [aiNotes, setAiNotes] = useState<{ provider: string; notes: string[] } | null>(null);
+  const [aiBusy, setAiBusy] = useState(false);
+  const [contactId, setContactId] = useState(preselectedContactId ?? "");
   const [accountId, setAccountId] = useState("");
+  const [testTo, setTestTo] = useState("");
   const [videoUrl, setVideoUrl] = useState("https://loom.com/share/demo");
   const [thumbUrl, setThumbUrl] = useState("https://placehold.co/480x270/EEF0F3/14171A?text=Watch+2m+Demo");
+
+  // Sequence Step Editor state
+  const [activeSeqId, setActiveSeqId] = useState("");
+  const [steps, setSteps] = useState<SequenceStep[]>([]);
+  const [stepDelayDays, setStepDelayDays] = useState("3");
+  const [stepSubject, setStepSubject] = useState("Quick follow-up");
+  const [stepBody, setStepBody] = useState(
+    "Just floating this back up — happy to share a 2-minute walkthrough if relevant. Reply stop anytime.",
+  );
+
+  useEffect(() => {
+    if (preselectedContactId) setContactId(preselectedContactId);
+  }, [preselectedContactId]);
+
+  useEffect(() => {
+    const sid = activeSeqId || sequences[0]?.id;
+    if (!sid) {
+      setSteps([]);
+      return;
+    }
+    api.listSequenceSteps(sid).then(setSteps).catch(() => setSteps([]));
+  }, [activeSeqId, sequences]);
 
   const runContentCheck = async () => {
     const res = await api.checkDraftContent(subject, textBody, htmlBody);
     setCheckResult(res);
+  };
+
+  const handleAiWrite = async () => {
+    const cid = contactId || contacts[0]?.id;
+    if (!cid) {
+      onNotify("Select a recipient contact first so AI can tailor the email to their company.");
+      return;
+    }
+    setAiBusy(true);
+    try {
+      const gen = await api.generateEmailDraft(cid);
+      setSubject(gen.subject);
+      setTextBody(gen.text_body);
+      setHtmlBody(gen.html_body);
+      setAiNotes({ provider: gen.used_provider, notes: gen.critic_notes });
+      onNotify(`AI draft generated via ${gen.used_provider} (${gen.critic_notes.length} critic note(s)).`);
+    } catch (err) {
+      onNotify(`AI draft failed: ${String(err)}`);
+    } finally {
+      setAiBusy(false);
+    }
   };
 
   const insertVideoCard = async () => {
@@ -54,12 +112,16 @@ export function CampaignsView(props: {
     }
   };
 
+  const selectedSeq = sequences.find((s) => s.id === (activeSeqId || sequences[0]?.id)) ?? null;
+
   return (
     <div className="space-y-5">
       {/* Campaigns bar */}
       <div className="rounded-lg border border-hairline bg-surface p-4 text-xs">
         <div className="flex flex-wrap items-center justify-between gap-3">
-          <div className="font-semibold">Campaigns ({campaigns.length}) & Templates ({templates.length}) & Sequences ({sequences.length})</div>
+          <div className="font-semibold">
+            Campaigns ({campaigns.length}) · Templates ({templates.length}) · Sequences ({sequences.length})
+          </div>
           <div className="flex gap-2">
             <input
               value={campName}
@@ -103,6 +165,122 @@ export function CampaignsView(props: {
           </div>
         )}
       </div>
+
+      {/* Sequence Step Editor & Enrollment */}
+      {sequences.length > 0 && (
+        <div className="rounded-lg border border-hairline bg-surface p-4 text-xs">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex items-center gap-2">
+              <span className="font-semibold">Automated Sequence Steps</span>
+              <select
+                value={activeSeqId || sequences[0]?.id || ""}
+                onChange={(e) => setActiveSeqId(e.target.value)}
+                className="rounded border border-hairline bg-canvas px-2 py-1 font-mono text-[11px]"
+              >
+                {sequences.map((s) => (
+                  <option key={s.id} value={s.id}>
+                    {s.name} ({s.active ? "active" : "paused"})
+                  </option>
+                ))}
+              </select>
+            </div>
+            {selectedSeq && (
+              <div className="flex gap-2">
+                <button
+                  onClick={async () => {
+                    const cid = contactId || contacts[0]?.id;
+                    if (!cid) {
+                      onNotify("Select a recipient contact in the composer below to enroll.");
+                      return;
+                    }
+                    try {
+                      await api.enrollContact(selectedSeq.id, cid);
+                      onNotify("Enrolled contact in sequence (auto-generates approval-locked follow-ups when due).");
+                    } catch (err) {
+                      onNotify(`Enroll failed: ${String(err)}`);
+                    }
+                  }}
+                  className="rounded border border-hairline bg-canvas px-2.5 py-1 text-[11px] hover:border-accent"
+                >
+                  Enroll selected contact
+                </button>
+                <button
+                  onClick={async () => {
+                    await api.setSequenceActive(selectedSeq.id, !selectedSeq.active);
+                    onNotify(selectedSeq.active ? "Sequence paused." : "Sequence activated.");
+                    await onRefresh();
+                  }}
+                  className={`rounded px-2.5 py-1 text-[11px] font-medium text-white ${
+                    selectedSeq.active ? "bg-amber-700" : "bg-teal-700"
+                  }`}
+                >
+                  {selectedSeq.active ? "Pause sequence" : "Activate sequence"}
+                </button>
+              </div>
+            )}
+          </div>
+          <div className="mt-3 grid grid-cols-1 gap-2 sm:grid-cols-4">
+            <input
+              value={stepDelayDays}
+              onChange={(e) => setStepDelayDays(e.target.value)}
+              placeholder="Delay days"
+              className="rounded border border-hairline bg-canvas px-2 py-1.5 font-mono"
+            />
+            <input
+              value={stepSubject}
+              onChange={(e) => setStepSubject(e.target.value)}
+              placeholder="Follow-up subject"
+              className="rounded border border-hairline bg-canvas px-2 py-1.5 sm:col-span-2"
+            />
+            <button
+              onClick={async () => {
+                if (!selectedSeq) return;
+                const delaySecs = Math.max(1, Number(stepDelayDays) || 3) * 86400;
+                const nextOrder = steps.length + 1;
+                await api.addSequenceStep(
+                  selectedSeq.id,
+                  nextOrder,
+                  "email_follow_up",
+                  delaySecs,
+                  JSON.stringify({ subject: stepSubject, body: stepBody }),
+                );
+                setSteps(await api.listSequenceSteps(selectedSeq.id));
+                onNotify(`Added step #${nextOrder} (+${stepDelayDays}d).`);
+              }}
+              className="rounded bg-accent px-2.5 py-1.5 font-medium text-white hover:bg-blue-800"
+            >
+              Add follow-up step
+            </button>
+            <textarea
+              value={stepBody}
+              onChange={(e) => setStepBody(e.target.value)}
+              rows={2}
+              placeholder="Follow-up body..."
+              className="rounded border border-hairline bg-canvas p-2 font-mono text-[11px] sm:col-span-4"
+            />
+          </div>
+          {steps.length > 0 && (
+            <div className="mt-2.5 space-y-1">
+              {steps.map((st) => (
+                <div key={st.id} className="flex items-center justify-between rounded border border-hairline bg-canvas px-3 py-1.5 font-mono text-[11px]">
+                  <span>
+                    Step {st.step_order} · +{Math.round(st.delay_seconds / 86400)}d · {st.action_type}
+                  </span>
+                  <button
+                    onClick={async () => {
+                      await api.deleteSequenceStep(st.id);
+                      if (selectedSeq) setSteps(await api.listSequenceSteps(selectedSeq.id));
+                    }}
+                    className="text-red-700 hover:underline"
+                  >
+                    <Trash2 size={11} />
+                  </button>
+                </div>
+              ))}
+            </div>
+          )}
+        </div>
+      )}
 
       {/* Email Composer & Media Studio */}
       <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
@@ -175,6 +353,13 @@ export function CampaignsView(props: {
           </div>
           <div className="flex flex-wrap gap-2">
             <button
+              disabled={aiBusy}
+              onClick={handleAiWrite}
+              className="inline-flex items-center gap-1 rounded border border-accent bg-blue-50 px-2.5 py-1.5 font-medium text-accent hover:bg-blue-100 disabled:opacity-60"
+            >
+              <Sparkles size={12} /> {aiBusy ? "Drafting..." : "AI write personalized email"}
+            </button>
+            <button
               onClick={runContentCheck}
               className="rounded border border-hairline bg-canvas px-2.5 py-1.5 font-medium hover:border-accent"
             >
@@ -219,6 +404,44 @@ export function CampaignsView(props: {
               Save draft
             </button>
           </div>
+          {/* Send Test Email */}
+          <div className="flex gap-2 border-t border-hairline pt-2.5">
+            <input
+              value={testTo}
+              onChange={(e) => setTestTo(e.target.value)}
+              placeholder="Send test email to your address..."
+              className="flex-1 rounded border border-hairline bg-canvas px-2 py-1 text-[11px]"
+            />
+            <button
+              onClick={async () => {
+                const aid = accountId || accounts[0]?.id;
+                if (!aid || !testTo.trim()) {
+                  onNotify("Select a sender account and enter a test email address.");
+                  return;
+                }
+                try {
+                  await api.sendTestEmail(aid, testTo.trim(), subject, textBody, htmlBody);
+                  onNotify(`Sent [TEST] email to ${testTo.trim()}.`);
+                } catch (err) {
+                  onNotify(`Test email failed: ${String(err)}`);
+                }
+              }}
+              className="rounded border border-hairline bg-canvas px-2.5 py-1 text-[11px] font-medium hover:border-accent"
+            >
+              Send test
+            </button>
+          </div>
+          {aiNotes && (
+            <div className="rounded border border-blue-200 bg-blue-50/40 p-2.5 font-mono text-[11px]">
+              <div>
+                AI writer: <strong>{aiNotes.provider}</strong> · Critic:{" "}
+                {aiNotes.notes.length === 0 ? "clean (0 warnings)" : `${aiNotes.notes.length} note(s)`}
+              </div>
+              {aiNotes.notes.map((n) => (
+                <div key={n} className="mt-0.5 text-amber-800">- {n}</div>
+              ))}
+            </div>
+          )}
           {checkResult && (
             <div className="rounded border border-hairline bg-canvas p-2.5 font-mono text-[11px]">
               <div>
@@ -273,7 +496,7 @@ export function CampaignsView(props: {
               <p className="text-muted">No drafts created yet.</p>
             ) : (
               <div className="space-y-2">
-                {drafts.slice(0, 6).map((d) => (
+                {drafts.slice(0, 8).map((d) => (
                   <div key={d.id} className="flex items-center justify-between rounded border border-hairline bg-canvas px-3 py-2">
                     <div className="min-w-0">
                       <div className="truncate font-medium">{d.subject}</div>
@@ -343,9 +566,12 @@ export function InboxView(props: {
   const { threads, accounts, onRefresh, onNotify } = props;
   const [selected, setSelected] = useState<EmailThread | null>(null);
   const [messages, setMessages] = useState<InboundMessage[]>([]);
+  const [replyDraft, setReplyDraft] = useState("");
+  const [replyBusy, setReplyBusy] = useState(false);
 
   const selectThread = async (t: EmailThread) => {
     setSelected(t);
+    setReplyDraft("");
     setMessages(await api.getThreadMessages(t.id));
   };
 
@@ -353,7 +579,7 @@ export function InboxView(props: {
     <div className="space-y-3">
       <div className="flex items-center justify-between">
         <span className="text-xs text-muted">
-          Replies automatically stop active sequences. Unsubscribes and bounces auto-suppress.
+          Inbox syncs automatically every 5 minutes while the app is open. Replies stop active sequences; unsubscribes & bounces auto-suppress.
         </span>
         <button
           onClick={async () => {
@@ -372,7 +598,7 @@ export function InboxView(props: {
           }}
           className="inline-flex items-center gap-1.5 rounded border border-hairline bg-surface px-3 py-1.5 text-xs font-medium hover:border-accent"
         >
-          <RefreshCw size={12} /> Sync IMAP inbox
+          <RefreshCw size={12} /> Sync IMAP now
         </button>
       </div>
 
@@ -398,10 +624,47 @@ export function InboxView(props: {
 
         <div className="rounded-lg border border-hairline bg-surface p-4 text-xs lg:col-span-2">
           {!selected ? (
-            <p className="text-muted">Select a conversation thread to view messages and classification.</p>
+            <p className="text-muted">Select a conversation thread to view messages, AI reply suggestions, and quick CRM actions.</p>
           ) : (
             <div className="space-y-3">
-              <h3 className="text-sm font-semibold">{selected.subject}</h3>
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <h3 className="text-sm font-semibold">{selected.subject}</h3>
+                <div className="flex gap-1.5">
+                  <button
+                    onClick={async () => {
+                      await api.createTask(`Follow up on reply: ${selected.subject ?? "Thread"}`);
+                      onNotify("Created follow-up CRM task.");
+                      await onRefresh();
+                    }}
+                    className="rounded border border-hairline bg-canvas px-2 py-1 text-[10px] hover:border-accent"
+                  >
+                    + Follow-up task
+                  </button>
+                  <button
+                    disabled={replyBusy || messages.length === 0}
+                    onClick={async () => {
+                      const last = messages[messages.length - 1];
+                      setReplyBusy(true);
+                      try {
+                        const gen = await api.generateReplyDraft(
+                          selected.subject ?? "",
+                          last.body_text ?? "",
+                          last.classification ?? "interested",
+                        );
+                        setReplyDraft(gen.text_body);
+                        onNotify(`Suggested reply drafted via ${gen.used_provider} (review before sending).`);
+                      } catch (err) {
+                        onNotify(`Reply draft error: ${String(err)}`);
+                      } finally {
+                        setReplyBusy(false);
+                      }
+                    }}
+                    className="inline-flex items-center gap-1 rounded border border-accent bg-blue-50 px-2 py-1 text-[10px] font-medium text-accent disabled:opacity-60"
+                  >
+                    <Sparkles size={11} /> {replyBusy ? "Drafting..." : "AI suggest reply"}
+                  </button>
+                </div>
+              </div>
               {messages.map((m) => (
                 <div key={m.id} className="rounded border border-hairline bg-canvas p-3">
                   <div className="flex items-center justify-between font-mono text-[10px] text-muted">
@@ -413,6 +676,47 @@ export function InboxView(props: {
                   <p className="mt-2 whitespace-pre-wrap">{m.body_text}</p>
                 </div>
               ))}
+              {replyDraft && (
+                <div className="space-y-2 border-t border-hairline pt-3">
+                  <div className="font-semibold">Suggested reply (human review required)</div>
+                  <textarea
+                    value={replyDraft}
+                    onChange={(e) => setReplyDraft(e.target.value)}
+                    rows={4}
+                    className="w-full rounded border border-hairline bg-canvas p-2.5 font-mono text-[11px]"
+                  />
+                  <div className="flex justify-end gap-2">
+                    <button
+                      onClick={async () => {
+                        const aid = accounts[0]?.id;
+                        const cid = selected.contact_id;
+                        if (!aid || !cid) {
+                          try {
+                            await navigator.clipboard.writeText(replyDraft);
+                            onNotify("Copied reply text to clipboard (link contact & account to save as draft).");
+                          } catch {
+                            onNotify("Connect an email account and link a contact to save as draft.");
+                          }
+                          return;
+                        }
+                        await api.createEmailDraft({
+                          contactId: cid,
+                          accountId: aid,
+                          subject: `Re: ${selected.subject ?? ""}`,
+                          textBody: replyDraft,
+                          htmlBody: `<p>${replyDraft.replace(/\n/g, "<br/>")}</p>`,
+                        });
+                        setReplyDraft("");
+                        onNotify("Saved reply as approval-locked draft in Campaigns.");
+                        await onRefresh();
+                      }}
+                      className="rounded bg-accent px-3 py-1.5 font-medium text-white hover:bg-blue-800"
+                    >
+                      Save as approval draft
+                    </button>
+                  </div>
+                </div>
+              )}
             </div>
           )}
         </div>

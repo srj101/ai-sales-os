@@ -174,6 +174,18 @@ pub async fn import_companies_csv(
 }
 
 #[tauri::command]
+pub async fn import_companies_xlsx(
+    file_path: String,
+    state: State<'_, AppState>,
+) -> Result<(usize, usize), String> {
+    state
+        .services
+        .import_companies_xlsx(&file_path)
+        .await
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
 pub async fn list_companies(
     limit: Option<i64>,
     offset: Option<i64>,

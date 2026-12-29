@@ -6,6 +6,7 @@ license.workspace = true
 
 [dependencies]
 async-trait.workspace = true
+calamine.workspace = true
 csv.workspace = true
 database.workspace = true
 domain.workspace = true

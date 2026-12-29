@@ -86,6 +86,22 @@ impl ResearchRepo {
         Ok(())
     }
 
+    pub async fn has_opportunity_for_company_service(
+        &self,
+        company_id: &str,
+        service_id: &str,
+    ) -> DomainResult<bool> {
+        let count: i64 = sqlx::query_scalar(
+            "SELECT COUNT(*) FROM opportunities WHERE company_id = ? AND service_id = ?",
+        )
+        .bind(company_id)
+        .bind(service_id)
+        .fetch_one(self.db.pool())
+        .await
+        .map_err(map_sqlx_err)?;
+        Ok(count > 0)
+    }
+
     pub async fn save_opportunity(&self, opp: &Opportunity, evidence_ids: &[String]) -> DomainResult<()> {
         sqlx::query(
             "INSERT INTO opportunities (

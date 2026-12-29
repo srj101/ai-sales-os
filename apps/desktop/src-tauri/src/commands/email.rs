@@ -458,3 +458,57 @@ pub async fn get_thread_messages(
         .await
         .map_err(|e| e.to_string())
 }
+
+#[tauri::command]
+pub async fn generate_email_draft(
+    contact_id: String,
+    state: State<'_, AppState>,
+) -> Result<application::GeneratedEmailDraft, String> {
+    state
+        .services
+        .generate_email_draft(&contact_id)
+        .await
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub async fn generate_reply_draft(
+    inbound_subject: String,
+    inbound_body: String,
+    classification: String,
+    state: State<'_, AppState>,
+) -> Result<application::GeneratedEmailDraft, String> {
+    state
+        .services
+        .generate_reply_draft(&inbound_subject, &inbound_body, &classification)
+        .await
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub async fn send_test_email(
+    account_id: String,
+    to_email: String,
+    subject: String,
+    text_body: String,
+    html_body: Option<String>,
+    state: State<'_, AppState>,
+) -> Result<domain::SendResult, String> {
+    state
+        .services
+        .send_test_email(&account_id, &to_email, &subject, &text_body, html_body)
+        .await
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub async fn delete_sequence_step(
+    step_id: String,
+    state: State<'_, AppState>,
+) -> Result<(), String> {
+    state
+        .services
+        .delete_sequence_step(&step_id)
+        .await
+        .map_err(|e| e.to_string())
+}

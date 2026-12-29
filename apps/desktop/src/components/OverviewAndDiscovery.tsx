@@ -231,6 +231,7 @@ export function DiscoveryView(props: {
   const [srcCx, setSrcCx] = useState("");
   const [srcMinScore, setSrcMinScore] = useState(40);
   const [srcApiKey, setSrcApiKey] = useState("");
+  const [xlsxPath, setXlsxPath] = useState("");
 
   const discoveryPaused = workers?.discovery_paused ?? false;
   const globalPaused = workers?.global_paused ?? false;
@@ -698,6 +699,32 @@ export function DiscoveryView(props: {
             className="rounded-md bg-accent px-3.5 py-1.5 text-xs font-medium text-white hover:bg-blue-800"
           >
             Import CSV batch
+          </button>
+        </div>
+        <div className="mt-3 flex gap-2 border-t border-hairline pt-3">
+          <input
+            value={xlsxPath}
+            onChange={(e) => setXlsxPath(e.target.value)}
+            placeholder="/path/to/leads.xlsx (Excel spreadsheet import)"
+            className="flex-1 rounded border border-hairline bg-canvas px-2.5 py-1.5 font-mono text-[11px]"
+          />
+          <button
+            onClick={async () => {
+              if (!xlsxPath.trim()) return;
+              try {
+                const [created, dedup] = await api.importCompaniesXlsx(xlsxPath.trim());
+                setXlsxPath("");
+                onLog("discovery:xlsx_import", `imported=${created} deduplicated=${dedup}`, "ok");
+                onNotify(`Imported ${created} companies from Excel (${dedup} deduplicated).`);
+                await onRefresh();
+              } catch (err) {
+                onLog("discovery:xlsx_error", String(err), "error");
+                onNotify(`XLSX import failed: ${String(err)}`);
+              }
+            }}
+            className="rounded border border-hairline bg-canvas px-3 py-1.5 text-xs font-medium hover:border-accent"
+          >
+            Import XLSX
           </button>
         </div>
       </div>

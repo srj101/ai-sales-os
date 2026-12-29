@@ -103,6 +103,7 @@ export default function App() {
   const [companies, setCompanies] = useState<Company[]>([]);
   const [opportunities, setOpportunities] = useState<Opportunity[]>([]);
   const [contacts, setContacts] = useState<Contact[]>([]);
+  const [draftContactId, setDraftContactId] = useState<string | null>(null);
   const [suppressions, setSuppressions] = useState<Suppression[]>([]);
   const [accounts, setAccounts] = useState<EmailAccount[]>([]);
   const [domains, setDomains] = useState<DomainRecord[]>([]);
@@ -471,6 +472,10 @@ export default function App() {
               companies={companies}
               contacts={contacts}
               suppressions={suppressions}
+              onDraftForContact={(cid) => {
+                setDraftContactId(cid);
+                setActive("campaigns");
+              }}
               onRefresh={refresh}
               onNotify={setNotice}
             />
@@ -483,6 +488,7 @@ export default function App() {
               sequences={sequences}
               contacts={contacts}
               accounts={accounts}
+              preselectedContactId={draftContactId}
               onRefresh={refresh}
               onNotify={setNotice}
             />

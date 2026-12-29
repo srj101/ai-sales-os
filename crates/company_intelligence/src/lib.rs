@@ -1,10 +1,10 @@
 use ai_engine::OpenAiCompatibleProvider;
 use crawler::{is_role_based_email, match_email_to_person, WebCrawler};
-use database::{CompanyRepo, ContactRepo, Database, EmailRepo, ResearchRepo};
+use database::{AgencyRepo, CompanyRepo, ContactRepo, Database, EmailRepo, ResearchRepo};
 use discovery::discover_decision_makers_via_serper;
 use domain::{
     new_id, now_iso, Company, Contact, DomainResult, EvidenceType, LlmProvider, LlmRequest,
-    ResearchEvidence, ResearchReport,
+    Opportunity, ResearchEvidence, ResearchReport,
 };
 use serde::{Deserialize, Serialize};
 use std::time::Duration;
@@ -258,6 +258,7 @@ pub fn synthesize_deterministic_dossier(
 }
 
 pub struct CompanyIntelligenceService {
+    agency_repo: AgencyRepo,
     company_repo: CompanyRepo,
     contact_repo: ContactRepo,
     email_repo: EmailRepo,
@@ -268,6 +269,7 @@ pub struct CompanyIntelligenceService {
 impl CompanyIntelligenceService {
     pub fn new(db: Database) -> DomainResult<Self> {
         Ok(Self {
+            agency_repo: AgencyRepo::new(db.clone()),
             company_repo: CompanyRepo::new(db.clone()),
             contact_repo: ContactRepo::new(db.clone()),
             email_repo: EmailRepo::new(db.clone()),
@@ -641,8 +643,12 @@ impl CompanyIntelligenceService {
             completed_at: Some(now),
         };
         self.research_repo.save_report(&report).await?;
-        for ev in collected_evidence {
-            self.research_repo.add_evidence(&ev).await?;
+        let mut evidence_ids = Vec::new();
+        for ev in &collected_evidence {
+            if ev.evidence_type == EvidenceType::VerifiedObservation.as_str() {
+                evidence_ids.push(ev.id.clone());
+            }
+            self.research_repo.add_evidence(ev).await?;
         }
 
         // People-first lead scoring: generic info@/hello@ mailboxes do NOT earn high scores!
@@ -709,6 +715,47 @@ impl CompanyIntelligenceService {
                 next_status,
             )
             .await?;
+
+        // Automatically create a linked, evidence-backed Opportunity for qualified companies
+        if next_status != "low_fit" {
+            if let Ok(services) = self.agency_repo.list_services().await {
+                let matched_service = services
+                    .iter()
+                    .find(|s| s.category == dossier.best_service_category)
+                    .or_else(|| services.first());
+                if let Some(svc) = matched_service {
+                    let exists = self
+                        .research_repo
+                        .has_opportunity_for_company_service(&company.id, &svc.id)
+                        .await
+                        .unwrap_or(false);
+                    if !exists {
+                        let evidence_score = (evidence_ids.len() as f64 / 3.0).min(1.0);
+                        let opp_status = if !evidence_ids.is_empty() && final_score >= 60.0 {
+                            "qualified"
+                        } else {
+                            "needs_review"
+                        };
+                        let ts = now_iso();
+                        let opp = Opportunity {
+                            id: new_id(),
+                            company_id: company.id.clone(),
+                            service_id: svc.id.clone(),
+                            title: format!("{} — {}", svc.name, company.name),
+                            problem_hypothesis: Some(dossier.pain_point.clone()),
+                            proposed_solution: Some(dossier.pitch_summary.clone()),
+                            relevance_score: (final_score / 100.0).clamp(0.0, 1.0),
+                            evidence_score,
+                            estimated_value: svc.pricing_guidance.clone(),
+                            status: opp_status.into(),
+                            created_at: ts.clone(),
+                            updated_at: ts,
+                        };
+                        let _ = self.research_repo.save_opportunity(&opp, &evidence_ids).await;
+                    }
+                }
+            }
+        }
 
         Ok(report)
     }

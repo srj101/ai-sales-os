@@ -33,6 +33,7 @@ pub fn run() {
             commands::dashboard::get_pipeline_metrics,
             // Companies, Discovery, Research, Opportunities, Contacts
             commands::companies::import_companies_csv,
+            commands::companies::import_companies_xlsx,
             commands::companies::list_discovery_runs,
             commands::companies::list_discovery_sources,
             commands::companies::save_discovery_source,
@@ -98,6 +99,10 @@ pub fn run() {
             commands::email::sync_inbox,
             commands::email::list_threads,
             commands::email::get_thread_messages,
+            commands::email::generate_email_draft,
+            commands::email::generate_reply_draft,
+            commands::email::send_test_email,
+            commands::email::delete_sequence_step,
             // CRM & Assets
             commands::crm::create_deal,
             commands::crm::list_deals,
@@ -130,6 +135,9 @@ pub fn run() {
             commands::system::start_ollama_now,
             commands::system::stop_ollama_now,
             commands::system::save_discovery_api_key,
+            commands::system::get_agency_profile,
+            commands::system::save_agency_profile,
+            commands::system::update_service,
             commands::system::open_external_url,
             commands::system::backup_database_now,
         ])

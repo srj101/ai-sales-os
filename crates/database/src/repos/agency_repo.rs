@@ -1,7 +1,7 @@
 use crate::{map_sqlx_err, Database};
 use domain::{
-    new_id, now_iso, ActivityFeedItem, AiProviderConfig, CampaignMetric, DashboardSummary,
-    DiscoveryRun, DiscoverySource, DomainResult, PipelineMetric, ServiceOffering,
+    new_id, now_iso, ActivityFeedItem, AgencyProfile, AiProviderConfig, CampaignMetric,
+    DashboardSummary, DiscoveryRun, DiscoverySource, DomainResult, PipelineMetric, ServiceOffering,
 };
 use sqlx::Row;
 
@@ -47,6 +47,73 @@ impl AgencyRepo {
             .await
             .map_err(map_sqlx_err)?;
         }
+        Ok(())
+    }
+
+    pub async fn get_agency_profile(&self) -> DomainResult<Option<AgencyProfile>> {
+        let row = sqlx::query("SELECT * FROM agency_profiles ORDER BY updated_at DESC LIMIT 1")
+            .fetch_optional(self.db.pool())
+            .await
+            .map_err(map_sqlx_err)?;
+        Ok(row.map(|r| AgencyProfile {
+            id: r.get("id"),
+            name: r.get("name"),
+            website: r.get("website"),
+            description: r.get("description"),
+            positioning: r.get("positioning"),
+            created_at: r.get("created_at"),
+            updated_at: r.get("updated_at"),
+        }))
+    }
+
+    pub async fn upsert_agency_profile(&self, profile: &AgencyProfile) -> DomainResult<()> {
+        sqlx::query(
+            "INSERT INTO agency_profiles (id, name, website, description, positioning, created_at, updated_at)
+             VALUES (?, ?, ?, ?, ?, ?, ?)
+             ON CONFLICT(id) DO UPDATE SET
+                name = excluded.name,
+                website = excluded.website,
+                description = excluded.description,
+                positioning = excluded.positioning,
+                updated_at = excluded.updated_at",
+        )
+        .bind(&profile.id)
+        .bind(&profile.name)
+        .bind(&profile.website)
+        .bind(&profile.description)
+        .bind(&profile.positioning)
+        .bind(&profile.created_at)
+        .bind(&profile.updated_at)
+        .execute(self.db.pool())
+        .await
+        .map_err(map_sqlx_err)?;
+        Ok(())
+    }
+
+    pub async fn update_service(
+        &self,
+        id: &str,
+        description: Option<&str>,
+        ideal_customer_profile: Option<&str>,
+        pricing_guidance: Option<&str>,
+        proof_points_json: Option<&str>,
+    ) -> DomainResult<()> {
+        sqlx::query(
+            "UPDATE services SET
+                description = ?,
+                ideal_customer_profile = ?,
+                pricing_guidance = ?,
+                proof_points_json = ?
+             WHERE id = ?",
+        )
+        .bind(description)
+        .bind(ideal_customer_profile)
+        .bind(pricing_guidance)
+        .bind(proof_points_json)
+        .bind(id)
+        .execute(self.db.pool())
+        .await
+        .map_err(map_sqlx_err)?;
         Ok(())
     }
 

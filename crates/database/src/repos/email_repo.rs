@@ -638,6 +638,69 @@ impl EmailRepo {
             .collect())
     }
 
+    pub async fn list_due_enrollments(
+        &self,
+        now_iso: &str,
+        limit: i64,
+    ) -> DomainResult<Vec<SequenceEnrollment>> {
+        let rows = sqlx::query(
+            "SELECT e.* FROM sequence_enrollments e
+             JOIN sequences s ON s.id = e.sequence_id
+             WHERE s.active = 1
+               AND e.status = 'active'
+               AND e.next_execution_at IS NOT NULL
+               AND e.next_execution_at <= ?
+             ORDER BY e.next_execution_at ASC
+             LIMIT ?",
+        )
+        .bind(now_iso)
+        .bind(limit)
+        .fetch_all(self.db.pool())
+        .await
+        .map_err(map_sqlx_err)?;
+        Ok(rows
+            .iter()
+            .map(|r| SequenceEnrollment {
+                id: r.get("id"),
+                sequence_id: r.get("sequence_id"),
+                contact_id: r.get("contact_id"),
+                current_step: r.get("current_step"),
+                status: r.get("status"),
+                next_execution_at: r.get("next_execution_at"),
+                created_at: r.get("created_at"),
+            })
+            .collect())
+    }
+
+    pub async fn advance_enrollment(
+        &self,
+        id: &str,
+        next_step: i64,
+        status: &str,
+        next_execution_at: Option<&str>,
+    ) -> DomainResult<()> {
+        sqlx::query(
+            "UPDATE sequence_enrollments SET current_step = ?, status = ?, next_execution_at = ? WHERE id = ?",
+        )
+        .bind(next_step)
+        .bind(status)
+        .bind(next_execution_at)
+        .bind(id)
+        .execute(self.db.pool())
+        .await
+        .map_err(map_sqlx_err)?;
+        Ok(())
+    }
+
+    pub async fn delete_sequence_step(&self, step_id: &str) -> DomainResult<()> {
+        sqlx::query("DELETE FROM sequence_steps WHERE id = ?")
+            .bind(step_id)
+            .execute(self.db.pool())
+            .await
+            .map_err(map_sqlx_err)?;
+        Ok(())
+    }
+
     pub async fn upsert_thread(&self, thread: &EmailThread) -> DomainResult<()> {
         sqlx::query(
             "INSERT INTO email_threads (id, contact_id, provider_thread_id, subject, last_message_at, status)
