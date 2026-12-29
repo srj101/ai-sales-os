@@ -12,38 +12,41 @@ fn polite_client() -> DomainResult<reqwest::Client> {
         .map_err(|e| DomainError::Provider(format!("http client init failed: {e}")))
 }
 
-/// 100% FREE, zero-key OpenStreetMap Overpass API discovery for real businesses/offices with websites
-/// anywhere in the world (around a city's coordinates).
+/// 100% FREE, zero-key OpenStreetMap Overpass API discovery for real commercial/B2B/tech businesses
+/// with websites anywhere in the world, with mirror failover.
 pub async fn discover_osm_overpass(
     market: &MarketLocation,
     limit: usize,
 ) -> DomainResult<Vec<DiscoveredCompany>> {
-    let radius_m = 12_000;
-    let max_n = limit.clamp(1, 30);
+    let radius_m = 15_000;
+    let max_n = limit.clamp(1, 35);
     let query = format!(
         r#"[out:json][timeout:18];(
-  node["office"]["website"](around:{radius_m},{lat},{lon});
-  way["office"]["website"](around:{radius_m},{lat},{lon});
-  node["office"~"it|software|company|consulting|marketing|financial"]["name"](around:{radius_m},{lat},{lon});
+  node["office"~"it|software|company|consulting|marketing|advertising|financial|accountant|architect|insurance|estate_agent|logistics|lawyer|tax_advisor|telecommunication"]["name"]["website"](around:{radius_m},{lat},{lon});
+  way["office"~"it|software|company|consulting|marketing|advertising|financial|accountant|architect|insurance|estate_agent|logistics|lawyer|tax_advisor|telecommunication"]["name"]["website"](around:{radius_m},{lat},{lon});
 );out center tags {max_n};"#,
         lat = market.lat,
         lon = market.lon,
     );
     let client = polite_client()?;
-    let resp = client
-        .post("https://overpass-api.de/api/interpreter")
-        .body(query)
-        .send()
-        .await
-        .map_err(|e| DomainError::Provider(format!("overpass request failed: {e}")))?;
-    if !resp.status().is_success() {
-        return Err(DomainError::Provider(format!("overpass HTTP {}", resp.status())));
+    let endpoints = [
+        "https://overpass-api.de/api/interpreter",
+        "https://overpass.kumi.systems/api/interpreter",
+    ];
+    let mut last_err = String::new();
+    for endpoint in endpoints {
+        match client.post(endpoint).body(query.clone()).send().await {
+            Ok(resp) if resp.status().is_success() => {
+                if let Ok(body) = resp.json::<serde_json::Value>().await {
+                    return Ok(parse_osm_elements(&body["elements"], market));
+                }
+                last_err = format!("{endpoint} invalid JSON");
+            }
+            Ok(resp) => last_err = format!("{endpoint} HTTP {}", resp.status()),
+            Err(e) => last_err = format!("{endpoint} failed: {e}"),
+        }
     }
-    let body: serde_json::Value = resp
-        .json()
-        .await
-        .map_err(|e| DomainError::Provider(format!("overpass json error: {e}")))?;
-    Ok(parse_osm_elements(&body["elements"], market))
+    Err(DomainError::Provider(format!("overpass mirrors failed: {last_err}")))
 }
 
 pub fn parse_osm_elements(elements: &serde_json::Value, market: &MarketLocation) -> Vec<DiscoveredCompany> {
@@ -161,19 +164,60 @@ pub fn parse_hn_hits(hits: &serde_json::Value, industry: &str) -> Vec<Discovered
         .collect()
 }
 
-/// 100% FREE, zero-key Wikidata SPARQL API discovering real software/technology companies worldwide.
+fn wikidata_country_qid(country_code: &str) -> &'static str {
+    match country_code.trim().to_ascii_uppercase().as_str() {
+        "US" | "UNITED STATES" => "Q30",
+        "UK" | "GB" | "UNITED KINGDOM" => "Q145",
+        "DE" | "GERMANY" => "Q183",
+        "FR" | "FRANCE" => "Q142",
+        "NL" | "NETHERLANDS" => "Q55",
+        "CA" | "CANADA" => "Q16",
+        "AU" | "AUSTRALIA" => "Q408",
+        "NZ" | "NEW ZEALAND" => "Q664",
+        "SG" | "SINGAPORE" => "Q334",
+        "JP" | "JAPAN" => "Q17",
+        "KR" | "SOUTH KOREA" => "Q884",
+        "IN" | "INDIA" => "Q668",
+        "AE" | "UNITED ARAB EMIRATES" => "Q878",
+        "SA" | "SAUDI ARABIA" => "Q851",
+        "QA" | "QATAR" => "Q846",
+        "SE" | "SWEDEN" => "Q34",
+        "NO" | "NORWAY" => "Q20",
+        "DK" | "DENMARK" => "Q35",
+        "FI" | "FINLAND" => "Q33",
+        "CH" | "SWITZERLAND" => "Q39",
+        "ES" | "SPAIN" => "Q29",
+        "IT" | "ITALY" => "Q38",
+        "PL" | "POLAND" => "Q36",
+        "PT" | "PORTUGAL" => "Q45",
+        "IE" | "IRELAND" => "Q27",
+        "BE" | "BELGIUM" => "Q31",
+        "AT" | "AUSTRIA" => "Q40",
+        "MY" | "MALAYSIA" => "Q833",
+        "ID" | "INDONESIA" => "Q252",
+        "TH" | "THAILAND" => "Q869",
+        "BD" | "BANGLADESH" => "Q902",
+        "BR" | "BRAZIL" => "Q155",
+        "MX" | "MEXICO" => "Q96",
+        "AR" | "ARGENTINA" => "Q414",
+        "CO" | "COLOMBIA" => "Q739",
+        "CL" | "CHILE" => "Q298",
+        _ => "Q30",
+    }
+}
+
+/// 100% FREE, zero-key Wikidata SPARQL API using indexed country Q-IDs for sub-second responses.
 pub async fn discover_wikidata_companies(
-    country_label: &str,
+    country_code_or_label: &str,
     limit: usize,
 ) -> DomainResult<Vec<DiscoveredCompany>> {
-    let max_n = limit.clamp(1, 30);
+    let qid = wikidata_country_qid(country_code_or_label);
+    let max_n = limit.clamp(1, 35);
     let sparql = format!(
-        r#"SELECT DISTINCT ?companyLabel ?website ?countryLabel WHERE {{
-  ?company wdt:P31/wdt:P279* wd:Q1058914;
-           wdt:P856 ?website;
-           wdt:P17 ?country.
-  ?country rdfs:label ?countryLabel.
-  FILTER(LANG(?countryLabel) = "en" && CONTAINS(LCASE(?countryLabel), LCASE("{country_label}")))
+        r#"SELECT DISTINCT ?companyLabel ?website WHERE {{
+  ?company wdt:P31 wd:Q1058914;
+           wdt:P17 wd:{qid};
+           wdt:P856 ?website.
   SERVICE wikibase:label {{ bd:serviceParam wikibase:language "en". }}
 }} LIMIT {max_n}"#
     );
@@ -192,7 +236,7 @@ pub async fn discover_wikidata_companies(
         .json()
         .await
         .map_err(|e| DomainError::Provider(format!("wikidata json error: {e}")))?;
-    Ok(parse_wikidata_bindings(&body["results"]["bindings"], country_label))
+    Ok(parse_wikidata_bindings(&body["results"]["bindings"], country_code_or_label))
 }
 
 pub fn parse_wikidata_bindings(bindings: &serde_json::Value, fallback_country: &str) -> Vec<DiscoveredCompany> {

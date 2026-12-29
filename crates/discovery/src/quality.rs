@@ -32,8 +32,20 @@ const JUNK_OR_PLATFORM_DOMAINS: &[&str] = &[
 ];
 
 const SPAM_KEYWORDS: &[&str] = &[
-    "casino", "gambling", "betting", "payday loan", "adult content", "xxx", "crypto pump",
-    "get rich quick", "essay writing service",
+    "casino",
+    "gambling",
+    "betting",
+    "payday loan",
+    "adult content",
+    "xxx",
+    "crypto pump",
+    "get rich quick",
+    "essay writing service",
+    "embassy",
+    "consulate",
+    "botschaft",
+    "ministry of",
+    "coworking",
 ];
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -63,6 +75,15 @@ pub struct LeadQualityAssessment {
 }
 
 fn is_platform_or_junk_domain(domain: &str) -> bool {
+    if domain.ends_with(".gov")
+        || domain.contains(".gov.")
+        || domain.ends_with(".edu")
+        || domain.contains(".edu.")
+        || domain.ends_with(".mil")
+        || domain.contains(".ac.")
+    {
+        return true;
+    }
     JUNK_OR_PLATFORM_DOMAINS
         .iter()
         .any(|d| domain == *d || domain.ends_with(&format!(".{d}")))
