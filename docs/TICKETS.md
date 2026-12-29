@@ -24,10 +24,16 @@ Status legend: `[ ]` todo · `[~]` in progress · `[x]` done · `[!]` blocked
 | ASOS-018 | QA | End-to-end SRS acceptance test suite (`crates/application/tests/srs_acceptance.rs`) | Core SRS acceptance scenarios covered (dedup, compliance, approval hash, reconciliation, stop rules, recovery, WAL backup) | `[x]` | `cargo test -p application --test srs_acceptance` (6/6 pass) |
 | ASOS-019 | QA | Final verification, clippy check, ticket sign-off & push | Zero warnings/errors under `-D warnings`, all commits pushed to private `srj101/ai-sales-os` | `[x]` | `git push origin main` |
 
-## Follow-On Backlog (Next Milestone)
+## Follow-On Milestone (Full Completion)
 
-- `[ ]` **ASOS-020 (P4):** Implement live Google OAuth 2 PKCE flow and real `lettre` SMTP transport wiring using Keychain credentials.
-- `[ ]` **ASOS-021 (P6):** Implement live `async-imap` TLS inbox sync adapter feeding `InboxService::ingest_reply`.
-- `[ ]` **ASOS-022 (P5):** Build full rich-text / HTML email studio, merge-field preview, desktop/mobile preview, and sequence builder UI screens.
-- `[ ]` **ASOS-023 (P7):** Add macOS memory-pressure polling to auto-throttle optional local Ollama and browser sidecar concurrency.
-- `[ ]` **ASOS-024 (P2):** Add Playwright browser sidecar wrapper (single-instance bounded) for permitted dynamic directory research.
+| ID | Phase | Title | Acceptance Criteria | Status | Verification |
+| --- | --- | --- | --- | --- | --- |
+| ASOS-020 | P4 | Live `lettre` SMTP + Gmail OAuth 2 PKCE & REST adapter | Real SMTP TLS send/test using Keychain secret, PKCE generator, Gmail API sender & token refresh | `[x]` | `cargo test -p email_engine` |
+| ASOS-021 | P6 | Live TLS IMAP sync adapter & reply triage | Pure-Rust `tokio-rustls` (`aws-lc-rs`) IMAP client parses unseen replies into `InboxService::ingest_reply` | `[x]` | `cargo test -p inbox_engine` |
+| ASOS-022 | P5 | Rich email composer backend (merge fields, spam check, video cards, drafts, sequences, templates) | Safe merge rendering, spam/content rules, YouTube/Loom thumbnail card HTML, full template/sequence CRUD | `[x]` | `cargo test -p email_engine` + `srs_07` |
+| ASOS-023 | P7 | macOS memory-pressure monitor & auto-throttle | Reads real macOS `vm_stat`/memory info, surfaces pressure in `SystemHealth`, throttles local AI | `[x]` | `cargo test -p infrastructure` + `srs_07` |
+| ASOS-024 | P2 | Optional single-instance Playwright sidecar wrapper | SSRF-checked, semaphore(1)-bounded, timeout-enforced wrapper with graceful shutdown | `[x]` | `cargo test -p crawler` |
+| ASOS-025 | P1–P6 | Complete `AppServices` use cases, job handlers & Tauri commands | All SRS commands wired (contacts, opportunities, compliance, email, Gmail, SMTP, domains, campaigns, sequences, inbox, CRM, assets, AI, backup) | `[x]` | `cargo clippy --workspace --all-targets -- -D warnings` |
+| ASOS-026 | UI | Complete interactive 13-view React desktop UI | Zero placeholder screens; full CRUD, email composer/preview, 11-stage Kanban pipeline, DNS table, AI settings, emergency stop | `[x]` | `cd apps/desktop && pnpm build` |
+| ASOS-027 | QA | Expanded E2E tests + preview check + macOS `.app` build | All Rust tests (including 7 SRS E2E tests), strict clippy, frontend build, HTTP 200 preview check, and native `AI Sales OS.app` bundle built cleanly | `[x]` | `pnpm tauri build --debug --bundles app` |
+| ASOS-028 | QA | Final ticket sign-off & push to private repo | All tickets `[x]`, clean layered commits pushed to `srj101/ai-sales-os` | `[x]` | `git push origin main` |
