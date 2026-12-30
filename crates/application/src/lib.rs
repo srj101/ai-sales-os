@@ -2173,9 +2173,32 @@ impl AppServices {
         client_secret: Option<String>,
         login_hint: Option<String>,
     ) -> DomainResult<EmailAccount> {
+        let shared = google_calendar::load_shared_google_oauth(&self.secrets)
+            .await
+            .map(|(c, _)| c);
+        let eff_id = if client_id.trim().is_empty() {
+            shared.as_ref().map(|c| c.client_id.clone()).unwrap_or_default()
+        } else {
+            client_id.trim().to_string()
+        };
+        if eff_id.is_empty() {
+            return Err(DomainError::Validation(
+                "Configure Google Cloud OAuth once in Settings → Google Cloud OAuth first.".into(),
+            ));
+        }
+        let eff_secret = client_secret
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty())
+            .or_else(|| shared.and_then(|c| c.client_secret));
+        let _ = google_calendar::save_google_oauth_config(
+            &self.secrets,
+            eff_id.clone(),
+            eff_secret.clone(),
+        )
+        .await;
         let (email_address, tokens) = run_gmail_browser_oauth(
-            &client_id,
-            client_secret.as_deref(),
+            &eff_id,
+            eff_secret.as_deref(),
             login_hint.as_deref(),
             180,
         )
@@ -2185,7 +2208,7 @@ impl AppServices {
         let secret_payload = serde_json::json!({
             "access_token": tokens.access_token,
             "refresh_token": tokens.refresh_token,
-            "client_id": client_id,
+            "client_id": eff_id,
         });
         self.secrets.set_secret(&kc_ref, &secret_payload.to_string())?;
         let acct = EmailAccount {

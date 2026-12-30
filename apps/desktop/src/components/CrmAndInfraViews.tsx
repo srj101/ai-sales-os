@@ -15,6 +15,7 @@ import type {
   DomainRecord,
   EmailAccount,
   EngagementOverview,
+  GoogleOAuthConfigStatus,
   OllamaStatus,
   PipelineMetric,
   PkceChallenge,
@@ -303,21 +304,15 @@ export function EmailAccountsView(props: {
         </div>
 
         <div className="rounded-lg border border-hairline bg-surface p-4 text-xs">
-          <div className="mb-2 font-semibold">Connect Gmail (1-Click Browser OAuth)</div>
+          <div className="mb-2 font-semibold">Connect Gmail (Optional — Uses Settings OAuth)</div>
           <p className="text-muted">
-            Click <strong>Connect with Google</strong> to open your browser, grant permission, and automatically save your OAuth tokens inside <strong>macOS Keychain</strong>. Never enter a Gmail password.
+            Click <strong>Connect with Google</strong> to open your browser using the single shared <strong>Google Cloud OAuth</strong> credential saved in <strong>Settings</strong>. Replies already flow via Cloudflare Email Worker + SendPulse.
           </p>
           <div className="mt-2 space-y-2">
-            <input value={clientId} onChange={(e) => setClientId(e.target.value)} placeholder="Google OAuth Client ID (Desktop app)" className="w-full rounded border border-hairline bg-canvas px-2 py-1.5" />
-            <input type="password" value={clientSecret} onChange={(e) => setClientSecret(e.target.value)} placeholder="Optional Client Secret (if required by your Google app)" className="w-full rounded border border-hairline bg-canvas px-2 py-1.5" />
             <div className="flex flex-wrap gap-2">
               <button
                 disabled={oauthWaiting}
                 onClick={async () => {
-                  if (!clientId.trim()) {
-                    onNotify("Enter your Google OAuth Client ID first (create a Desktop app credential in Google Cloud Console).");
-                    return;
-                  }
                   setOauthWaiting(true);
                   onNotify("Opening Google sign-in in your browser — approve access to finish connecting...");
                   try {
@@ -326,6 +321,7 @@ export function EmailAccountsView(props: {
                       clientSecret.trim() || undefined,
                       email.trim() || undefined,
                     );
+                    setClientId("");
                     setClientSecret("");
                     onNotify(`Connected Gmail account ${acct.email_address} securely!`);
                     await onRefresh();
@@ -343,7 +339,7 @@ export function EmailAccountsView(props: {
                 onClick={() => api.openExternalUrl("https://console.cloud.google.com/apis/credentials")}
                 className="rounded border border-hairline bg-canvas px-2.5 py-1.5 hover:border-accent"
               >
-                Get OAuth Client ID ↗
+                Google Cloud Console ↗
               </button>
               <button
                 onClick={async () => {
@@ -1142,8 +1138,15 @@ export function SettingsView(props: {
   const [pgBusy, setPgBusy] = useState<string | null>(null);
   const [sendingPolicy, setSendingPolicy] = useState<"strict_consent" | "b2b_opt_out">("strict_consent");
 
+  // Shared Google Cloud OAuth Client (used by both Google Calendar & Gmail)
+  const [gOauth, setGOauth] = useState<GoogleOAuthConfigStatus | null>(null);
+  const [gClientId, setGClientId] = useState("");
+  const [gClientSecret, setGClientSecret] = useState("");
+  const [gBusy, setGBusy] = useState(false);
+
   const refreshPg = () => {
     api.getPostgresSyncStatus().then(setPgStatus).catch(() => {});
+    api.getGoogleOauthConfig().then(setGOauth).catch(() => {});
   };
 
   // Agency Profile state (used by AI email writer & reply assistant)
@@ -1326,6 +1329,86 @@ export function SettingsView(props: {
             <option value="b2b_opt_out">B2B opt-out policy (no consent row required)</option>
             <option value="strict_consent">Strict consent (requires recorded basis)</option>
           </select>
+        </div>
+      </div>
+
+      {/* Single Shared Google Cloud OAuth Credential (Calendar + Gmail) */}
+      <div className="rounded-lg border border-hairline bg-surface p-4">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div>
+            <h2 className="text-sm font-semibold">Google Cloud OAuth (Shared — Calendar &amp; Gmail)</h2>
+            <p className="mt-0.5 text-[11px] text-muted">
+              Set once here and reused automatically across <strong>Meetings &amp; Calendar</strong> (Google Meet auto-invites) and <strong>Email Accounts</strong>. Stored strictly in macOS Keychain.
+            </p>
+          </div>
+          <span
+            className={`rounded-full px-2.5 py-0.5 font-mono text-[10px] font-semibold ${
+              gOauth?.configured ? "bg-emerald-50 text-emerald-800" : "bg-canvas text-muted"
+            }`}
+          >
+            {gOauth?.configured
+              ? `● configured (${gOauth.client_id_preview ?? "Keychain"}${gOauth.has_secret ? " · secret saved" : ""})`
+              : "not configured"}
+          </span>
+        </div>
+        <div className="mt-3 flex flex-wrap gap-2">
+          <input
+            value={gClientId}
+            onChange={(e) => setGClientId(e.target.value)}
+            placeholder={gOauth?.configured ? "Update Client ID (leave blank to keep existing)" : "Google OAuth Client ID (.apps.googleusercontent.com)"}
+            className="min-w-[260px] flex-1 rounded border border-hairline bg-canvas px-2.5 py-1.5 font-mono text-[11px]"
+          />
+          <input
+            type="password"
+            value={gClientSecret}
+            onChange={(e) => setGClientSecret(e.target.value)}
+            placeholder={gOauth?.has_secret ? "Update Client Secret (already saved)" : "Client Secret (optional for Desktop PKCE)"}
+            className="min-w-[220px] rounded border border-hairline bg-canvas px-2.5 py-1.5 font-mono text-[11px]"
+          />
+          <button
+            disabled={gBusy || !gClientId.trim()}
+            onClick={async () => {
+              setGBusy(true);
+              try {
+                const updated = await api.saveGoogleOauthConfig(
+                  gClientId.trim(),
+                  gClientSecret.trim() || undefined,
+                );
+                setGOauth(updated);
+                setGClientId("");
+                setGClientSecret("");
+                onNotify("Saved shared Google Cloud OAuth credentials in macOS Keychain.");
+              } catch (err) {
+                onNotify(`Failed saving Google OAuth: ${String(err)}`);
+              } finally {
+                setGBusy(false);
+              }
+            }}
+            className="rounded bg-accent px-3 py-1.5 text-[11px] font-medium text-white hover:bg-blue-800 disabled:opacity-40"
+          >
+            Save OAuth
+          </button>
+          <button
+            disabled={gBusy || (!gOauth?.configured && !gClientId.trim())}
+            onClick={async () => {
+              setGBusy(true);
+              try {
+                const res = await api.connectGoogleCalendarBrowser(
+                  gClientId.trim() || undefined,
+                  gClientSecret.trim() || undefined,
+                );
+                refreshPg();
+                onNotify(res.note);
+              } catch (err) {
+                onNotify(`Google Calendar OAuth failed: ${String(err)}`);
+              } finally {
+                setGBusy(false);
+              }
+            }}
+            className="rounded border border-hairline bg-canvas px-3 py-1.5 text-[11px] font-medium hover:border-accent disabled:opacity-40"
+          >
+            Connect Google Calendar
+          </button>
         </div>
       </div>
 

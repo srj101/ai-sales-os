@@ -2,8 +2,8 @@ use crate::state::AppState;
 use application::{
     AutopilotCandidate, AutopilotCycleResult, AutopilotStatus, ClientEngagementRow,
     ConfirmedMeetResult, ContactExportResult, EngagementOverview, EspSyncConfig, EspSyncResult,
-    GoogleCalendarStatus, OutreachAutopilotConfig, PostgresSyncResult, PostgresSyncStatus,
-    SendPulseEventsSyncResult, WebsiteSyncStatus,
+    GoogleCalendarStatus, GoogleOAuthConfigStatus, OutreachAutopilotConfig, PostgresSyncResult,
+    PostgresSyncStatus, SendPulseEventsSyncResult, WebsiteSyncStatus,
 };
 use tauri::State;
 
@@ -278,8 +278,32 @@ pub async fn get_google_calendar_status(
 }
 
 #[tauri::command]
-pub async fn connect_google_calendar_browser(
+pub async fn get_google_oauth_config(
+    state: State<'_, AppState>,
+) -> Result<GoogleOAuthConfigStatus, String> {
+    state
+        .services
+        .get_google_oauth_config()
+        .await
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub async fn save_google_oauth_config(
     client_id: String,
+    client_secret: Option<String>,
+    state: State<'_, AppState>,
+) -> Result<GoogleOAuthConfigStatus, String> {
+    state
+        .services
+        .save_google_oauth_config(client_id, client_secret)
+        .await
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub async fn connect_google_calendar_browser(
+    client_id: Option<String>,
     client_secret: Option<String>,
     login_hint: Option<String>,
     state: State<'_, AppState>,

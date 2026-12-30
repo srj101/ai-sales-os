@@ -26,8 +26,6 @@ export function MeetingsView(props: {
   const [webSync, setWebSync] = useState<WebsiteSyncStatus | null>(null);
   const [syncBusy, setSyncBusy] = useState(false);
   const [gcal, setGcal] = useState<GoogleCalendarStatus | null>(null);
-  const [gcalClientId, setGcalClientId] = useState("");
-  const [gcalSecret, setGcalSecret] = useState("");
   const [gcalBusy, setGcalBusy] = useState(false);
   const [confirmingId, setConfirmingId] = useState<string | null>(null);
 
@@ -187,34 +185,17 @@ export function MeetingsView(props: {
           )}
         </div>
         {!gcal?.connected && (
-          <div className="mt-2.5 flex flex-wrap gap-2">
-            <input
-              value={gcalClientId}
-              onChange={(e) => setGcalClientId(e.target.value)}
-              placeholder="Google OAuth Client ID (.apps.googleusercontent.com)"
-              className="min-w-[260px] flex-1 rounded border border-hairline bg-canvas px-2.5 py-1.5 font-mono text-[11px]"
-            />
-            <input
-              type="password"
-              value={gcalSecret}
-              onChange={(e) => setGcalSecret(e.target.value)}
-              placeholder="Client Secret (optional for Desktop PKCE)"
-              className="min-w-[200px] rounded border border-hairline bg-canvas px-2.5 py-1.5 font-mono text-[11px]"
-            />
+          <div className="mt-2.5 flex flex-wrap items-center gap-2">
             <button
-              disabled={gcalBusy || !gcalClientId.trim()}
+              disabled={gcalBusy}
               onClick={async () => {
                 setGcalBusy(true);
                 try {
-                  const res = await api.connectGoogleCalendarBrowser(
-                    gcalClientId.trim(),
-                    gcalSecret.trim() || undefined,
-                  );
+                  const res = await api.connectGoogleCalendarBrowser();
                   setGcal(res);
-                  setGcalSecret("");
                   onNotify("Google Calendar connected! Auto-Meet invites & reminders enabled.");
                 } catch (err) {
-                  onNotify(`Google Calendar OAuth failed: ${String(err)}`);
+                  onNotify(`Google Calendar OAuth: ${String(err)}`);
                 } finally {
                   setGcalBusy(false);
                 }
@@ -223,6 +204,9 @@ export function MeetingsView(props: {
             >
               {gcalBusy ? "Opening browser..." : "Connect Google Calendar"}
             </button>
+            <span className="text-[11px] text-muted">
+              Uses the single shared Google Cloud OAuth credential from <strong>Settings</strong>.
+            </span>
           </div>
         )}
       </div>

@@ -174,6 +174,8 @@ pub fn run() {
             commands::export::run_autopilot_cycle_now,
             commands::export::sync_inbound_replies_now,
             commands::export::send_thread_reply,
+            commands::export::get_google_oauth_config,
+            commands::export::save_google_oauth_config,
             commands::export::get_google_calendar_status,
             commands::export::connect_google_calendar_browser,
             commands::export::confirm_meeting_with_google_meet,

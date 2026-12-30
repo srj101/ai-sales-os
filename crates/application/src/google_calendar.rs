@@ -14,7 +14,109 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpListener;
 
 const KC_GCAL_OAUTH: &str = "google/calendar-oauth";
+const KC_GOOGLE_OAUTH_CLIENT: &str = "google/oauth-client";
 const GCAL_SCOPE: &str = "https://www.googleapis.com/auth/calendar.events";
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct GoogleOAuthConfigStatus {
+    pub configured: bool,
+    pub client_id_preview: Option<String>,
+    pub has_secret: bool,
+    pub source: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct StoredGoogleOAuthClient {
+    pub client_id: String,
+    pub client_secret: Option<String>,
+}
+
+fn mask_client_id(cid: &str) -> String {
+    let t = cid.trim();
+    if t.len() <= 16 {
+        t.to_string()
+    } else {
+        format!("{}…{}", &t[..8], &t[t.len() - 18..])
+    }
+}
+
+/// Loads the single shared Google Cloud OAuth Desktop credential from Keychain,
+/// automatically falling back to an existing `google/calendar-oauth` entry so users
+/// never have to re-enter credentials they already saved.
+pub async fn load_shared_google_oauth(
+    secrets: &Arc<dyn SecretStore>,
+) -> Option<(StoredGoogleOAuthClient, &'static str)> {
+    if let Some(raw) = get_secret_nonblocking(secrets, KC_GOOGLE_OAUTH_CLIENT).await {
+        if let Ok(parsed) = serde_json::from_str::<StoredGoogleOAuthClient>(&raw) {
+            if !parsed.client_id.trim().is_empty() {
+                return Some((parsed, "settings"));
+            }
+        }
+    }
+    if let Some(raw) = get_secret_nonblocking(secrets, KC_GCAL_OAUTH).await {
+        if let Ok(parsed) = serde_json::from_str::<StoredGcalOAuth>(&raw) {
+            if !parsed.client_id.trim().is_empty() {
+                return Some((
+                    StoredGoogleOAuthClient {
+                        client_id: parsed.client_id,
+                        client_secret: parsed.client_secret,
+                    },
+                    "calendar",
+                ));
+            }
+        }
+    }
+    None
+}
+
+pub async fn get_google_oauth_config(secrets: &Arc<dyn SecretStore>) -> GoogleOAuthConfigStatus {
+    match load_shared_google_oauth(secrets).await {
+        Some((creds, src)) => GoogleOAuthConfigStatus {
+            configured: true,
+            client_id_preview: Some(mask_client_id(&creds.client_id)),
+            has_secret: creds
+                .client_secret
+                .as_deref()
+                .is_some_and(|s| !s.trim().is_empty()),
+            source: src.to_string(),
+        },
+        None => GoogleOAuthConfigStatus {
+            configured: false,
+            client_id_preview: None,
+            has_secret: false,
+            source: "none".to_string(),
+        },
+    }
+}
+
+pub async fn save_google_oauth_config(
+    secrets: &Arc<dyn SecretStore>,
+    client_id: String,
+    client_secret: Option<String>,
+) -> DomainResult<GoogleOAuthConfigStatus> {
+    let cid = client_id.trim().to_string();
+    if cid.is_empty() {
+        return Err(DomainError::Validation(
+            "Google OAuth Client ID is required".into(),
+        ));
+    }
+    let existing_secret = load_shared_google_oauth(secrets)
+        .await
+        .and_then(|(c, _)| c.client_secret);
+    let clean_secret = client_secret
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+        .or(existing_secret);
+    let payload = StoredGoogleOAuthClient {
+        client_id: cid,
+        client_secret: clean_secret,
+    };
+    secrets.set_secret(
+        KC_GOOGLE_OAUTH_CLIENT,
+        &serde_json::to_string(&payload).unwrap_or_default(),
+    )?;
+    Ok(get_google_oauth_config(secrets).await)
+}
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct GoogleCalendarStatus {
@@ -116,16 +218,30 @@ pub fn disconnect_google_calendar(secrets: &Arc<dyn SecretStore>) -> DomainResul
 }
 
 /// Interactive browser OAuth 2.0 PKCE flow requesting `calendar.events` scope only.
+/// Reuses the shared `google/oauth-client` credential from Settings when `client_id` is omitted.
 pub async fn connect_google_calendar_browser(
     secrets: &Arc<dyn SecretStore>,
-    client_id: String,
+    client_id: Option<String>,
     client_secret: Option<String>,
     login_hint: Option<String>,
 ) -> DomainResult<GoogleCalendarStatus> {
-    let cid = client_id.trim().to_string();
-    if cid.is_empty() {
-        return Err(DomainError::Validation("Google OAuth Client ID is required".into()));
-    }
+    let shared = load_shared_google_oauth(secrets).await.map(|(c, _)| c);
+    let cid = client_id
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+        .or_else(|| shared.as_ref().map(|c| c.client_id.clone()))
+        .ok_or_else(|| {
+            DomainError::Validation(
+                "Configure Google Cloud OAuth once in Settings → Google Cloud OAuth first.".into(),
+            )
+        })?;
+    let clean_secret = client_secret
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+        .or_else(|| shared.and_then(|c| c.client_secret));
+    // Persist as the single shared Google OAuth credential for both Gmail & Calendar.
+    let _ = save_google_oauth_config(secrets, cid.clone(), clean_secret.clone()).await;
+
     let listener = TcpListener::bind("127.0.0.1:0")
         .await
         .map_err(|e| DomainError::Provider(format!("loopback bind failed: {e}")))?;
@@ -160,9 +276,6 @@ pub async fn connect_google_calendar_browser(
         .write_all(b"HTTP/1.1 200 OK\r\nContent-Type: text/html\r\n\r\n<html><body style='font-family:system-ui;padding:40px'><h2>Google Calendar Connected!</h2><p>You can close this tab and return to AI Sales OS.</p></body></html>")
         .await;
 
-    let clean_secret = client_secret
-        .map(|s| s.trim().to_string())
-        .filter(|s| !s.is_empty());
     let tokens = exchange_auth_code(
         &cid,
         clean_secret.as_deref(),
@@ -384,13 +497,25 @@ pub async fn confirm_meeting_with_google_meet(
 }
 
 impl AppServices {
+    pub async fn get_google_oauth_config(&self) -> DomainResult<GoogleOAuthConfigStatus> {
+        Ok(get_google_oauth_config(&self.secrets).await)
+    }
+
+    pub async fn save_google_oauth_config(
+        &self,
+        client_id: String,
+        client_secret: Option<String>,
+    ) -> DomainResult<GoogleOAuthConfigStatus> {
+        save_google_oauth_config(&self.secrets, client_id, client_secret).await
+    }
+
     pub async fn get_google_calendar_status(&self) -> DomainResult<GoogleCalendarStatus> {
         Ok(get_google_calendar_status(&self.secrets).await)
     }
 
     pub async fn connect_google_calendar_browser(
         &self,
-        client_id: String,
+        client_id: Option<String>,
         client_secret: Option<String>,
         login_hint: Option<String>,
     ) -> DomainResult<GoogleCalendarStatus> {

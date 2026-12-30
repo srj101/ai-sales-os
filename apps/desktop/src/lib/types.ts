@@ -397,6 +397,13 @@ export interface GoogleCalendarStatus {
   note: string;
 }
 
+export interface GoogleOAuthConfigStatus {
+  configured: boolean;
+  client_id_preview: string | null;
+  has_secret: boolean;
+  source: string;
+}
+
 export interface ConfirmedMeetResult {
   meeting_id: string;
   status: string;

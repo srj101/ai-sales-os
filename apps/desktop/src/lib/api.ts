@@ -32,6 +32,7 @@ import type {
   EspSyncResult,
   GeneratedEmailDraft,
   GoogleCalendarStatus,
+  GoogleOAuthConfigStatus,
   InboundMessage,
   Job,
   Meeting,
@@ -536,15 +537,27 @@ export const api = {
     textBody: string;
     htmlBody?: string;
   }) => invoke("send_thread_reply", { ...payload, htmlBody: payload.htmlBody ?? null }),
+  getGoogleOauthConfig: () =>
+    call<GoogleOAuthConfigStatus>("get_google_oauth_config", undefined, {
+      configured: false,
+      client_id_preview: null,
+      has_secret: false,
+      source: "none",
+    }),
+  saveGoogleOauthConfig: (clientId: string, clientSecret?: string) =>
+    invoke<GoogleOAuthConfigStatus>("save_google_oauth_config", {
+      clientId,
+      clientSecret: clientSecret ?? null,
+    }),
   getGoogleCalendarStatus: () =>
     call<GoogleCalendarStatus>("get_google_calendar_status", undefined, {
       connected: false,
       calendar_email: null,
       note: "Connect Google Calendar OAuth to auto-create Meet rooms and send invites/reminders.",
     }),
-  connectGoogleCalendarBrowser: (clientId: string, clientSecret?: string, loginHint?: string) =>
+  connectGoogleCalendarBrowser: (clientId?: string, clientSecret?: string, loginHint?: string) =>
     invoke<GoogleCalendarStatus>("connect_google_calendar_browser", {
-      clientId,
+      clientId: clientId ?? null,
       clientSecret: clientSecret ?? null,
       loginHint: loginHint ?? null,
     }),
