@@ -68,6 +68,7 @@ pub fn run() {
             // Email, Domains, Campaigns, Composer, Sequences, Inbox
             commands::email::list_email_accounts,
             commands::email::connect_smtp,
+            commands::email::connect_sendpulse_api,
             commands::email::connect_gmail_browser,
             commands::email::start_gmail_oauth,
             commands::email::finish_gmail_oauth,

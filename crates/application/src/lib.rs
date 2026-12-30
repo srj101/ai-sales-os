@@ -36,7 +36,8 @@ use domain_health::DomainHealthService;
 use email_engine::{
     build_video_thumbnail_html, check_email_content, exchange_auth_code, generate_gmail_pkce,
     open_browser_url, render_merge_fields, run_gmail_browser_oauth, ContentCheckResult,
-    EmailService, GmailApiProvider, PkceChallenge, SmtpConfig, SmtpEmailProvider,
+    EmailService, GmailApiProvider, PkceChallenge, SendPulseEmailProvider, SmtpConfig,
+    SmtpEmailProvider,
 };
 use email_verification::EmailVerificationService;
 use inbox_engine::{ImapConfig, ImapSyncClient, InboxService};
@@ -791,6 +792,13 @@ impl JobHandler for EmailSendJobHandler {
         let result = if acct.provider_type == "gmail_oauth" {
             let provider = GmailApiProvider::from_secret_store(&kc_ref, self.secrets.as_ref())?;
             email_svc.send_approved_message(message_id, &provider, false).await?
+        } else if acct.provider_type == "sendpulse_api" {
+            let provider = SendPulseEmailProvider::from_secret_store(
+                &kc_ref,
+                None,
+                self.secrets.as_ref(),
+            )?;
+            email_svc.send_approved_message(message_id, &provider, false).await?
         } else {
             let host = acct
                 .smtp_host
@@ -1543,6 +1551,13 @@ impl AppServices {
         if acct.provider_type == "gmail_oauth" {
             let provider = GmailApiProvider::from_secret_store(&kc_ref, self.secrets.as_ref())?;
             provider.send(req).await
+        } else if acct.provider_type == "sendpulse_api" {
+            let provider = SendPulseEmailProvider::from_secret_store(
+                &kc_ref,
+                None,
+                self.secrets.as_ref(),
+            )?;
+            provider.send(req).await
         } else {
             let host = acct
                 .smtp_host
@@ -2091,6 +2106,43 @@ impl AppServices {
         Ok(acct)
     }
 
+    pub async fn connect_sendpulse_api(
+        &self,
+        email_address: String,
+        api_key: String,
+        from_name: Option<String>,
+        daily_limit: Option<i64>,
+    ) -> DomainResult<EmailAccount> {
+        let sender = email_address.trim().to_string();
+        if !sender.contains('@') {
+            return Err(DomainError::Validation(
+                "Valid verified sender email address is required".into(),
+            ));
+        }
+        let provider = SendPulseEmailProvider::new(api_key.trim().to_string(), from_name, None)?;
+        let _ = provider.verify_auth().await?;
+        let kc_ref = "email/sendpulse-api-key".to_string();
+        self.secrets.set_secret(&kc_ref, api_key.trim())?;
+        let acct = EmailAccount {
+            id: format!("sendpulse-{}", sender.replace(['@', '.'], "-")),
+            email_address: sender,
+            provider_type: "sendpulse_api".into(),
+            auth_type: "api_key".into(),
+            keychain_reference: Some(kc_ref),
+            smtp_host: None,
+            smtp_port: None,
+            imap_host: None,
+            imap_port: None,
+            status: "ready".into(),
+            daily_limit: daily_limit.or(Some(200)),
+            last_successful_send: None,
+            last_sync_at: None,
+            created_at: now_iso(),
+        };
+        self.email.upsert_account(&acct).await?;
+        Ok(acct)
+    }
+
     pub async fn test_email_account(&self, account_id: &str) -> DomainResult<bool> {
         let acct = self.email_repo.get_account(account_id).await?;
         let kc_ref = acct
@@ -2102,6 +2154,23 @@ impl AppServices {
                 .update_account_status(account_id, if ok { "ready" } else { "degraded" })
                 .await?;
             return Ok(ok);
+        }
+        if acct.provider_type == "sendpulse_api" {
+            let Some(key) = get_secret_nonblocking(&self.secrets, &kc_ref).await else {
+                self.email_repo.update_account_status(account_id, "degraded").await?;
+                return Ok(false);
+            };
+            let provider = SendPulseEmailProvider::new(key, None, None)?;
+            match provider.verify_auth().await {
+                Ok(_) => {
+                    self.email_repo.update_account_status(account_id, "ready").await?;
+                    return Ok(true);
+                }
+                Err(e) => {
+                    self.email_repo.update_account_status(account_id, "degraded").await?;
+                    return Err(e);
+                }
+            }
         }
         let host = acct
             .smtp_host

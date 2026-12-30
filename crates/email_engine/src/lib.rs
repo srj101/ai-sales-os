@@ -1,9 +1,11 @@
 pub mod composer;
 pub mod gmail;
+pub mod sendpulse;
 pub mod smtp;
 
 pub use composer::*;
 pub use gmail::*;
+pub use sendpulse::*;
 pub use smtp::*;
 
 use async_trait::async_trait;

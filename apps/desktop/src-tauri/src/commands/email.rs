@@ -8,6 +8,21 @@ use std::collections::HashMap;
 use tauri::State;
 
 #[tauri::command]
+pub async fn connect_sendpulse_api(
+    email_address: String,
+    api_key: String,
+    from_name: Option<String>,
+    daily_limit: Option<i64>,
+    state: State<'_, AppState>,
+) -> Result<EmailAccount, String> {
+    state
+        .services
+        .connect_sendpulse_api(email_address, api_key, from_name, daily_limit)
+        .await
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
 pub async fn connect_gmail_browser(
     client_id: String,
     client_secret: Option<String>,

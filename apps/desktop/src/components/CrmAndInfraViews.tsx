@@ -200,9 +200,69 @@ export function EmailAccountsView(props: {
   const [clientSecret, setClientSecret] = useState("");
   const [oauthWaiting, setOauthWaiting] = useState(false);
   const [pkce, setPkce] = useState<PkceChallenge | null>(null);
+  const [spEmail, setSpEmail] = useState("hello@cogwright.online");
+  const [spFromName, setSpFromName] = useState("Cogwright");
+  const [spApiKey, setSpApiKey] = useState("");
 
   return (
     <div className="space-y-4">
+      {/* SendPulse REST API Sender (No OAuth) */}
+      <div className="rounded-lg border border-hairline bg-surface p-4 text-xs">
+        <div className="mb-1 flex items-center gap-1.5 font-semibold">
+          <KeyRound size={14} className="text-teal-700" /> Connect SendPulse API (No OAuth · Keychain)
+        </div>
+        <p className="text-muted">
+          Uses <span className="font-mono">Authorization: Bearer &lt;SENDPULSE_API_KEY&gt;</span> against{" "}
+          <span className="font-mono">https://api.sendpulse.com/smtp/emails</span> and verifies via{" "}
+          <span className="font-mono">GET /user/info</span>. API key is stored strictly in macOS Keychain.
+        </p>
+        <div className="mt-2.5 grid grid-cols-1 gap-2 sm:grid-cols-4">
+          <input
+            value={spEmail}
+            onChange={(e) => setSpEmail(e.target.value)}
+            placeholder="Verified sender (e.g. hello@cogwright.online)"
+            className="rounded border border-hairline bg-canvas px-2 py-1.5"
+          />
+          <input
+            value={spFromName}
+            onChange={(e) => setSpFromName(e.target.value)}
+            placeholder="From name (optional)"
+            className="rounded border border-hairline bg-canvas px-2 py-1.5"
+          />
+          <input
+            type="password"
+            value={spApiKey}
+            onChange={(e) => setSpApiKey(e.target.value)}
+            placeholder="sp_apikey_... (Keychain)"
+            className="rounded border border-hairline bg-canvas px-2 py-1.5 font-mono"
+          />
+          <button
+            onClick={async () => {
+              if (!spEmail.trim() || !spApiKey.trim()) {
+                onNotify("Enter both verified sender email and SendPulse API key.");
+                return;
+              }
+              try {
+                await api.connectSendpulseApi({
+                  emailAddress: spEmail.trim(),
+                  apiKey: spApiKey.trim(),
+                  fromName: spFromName.trim() || undefined,
+                  dailyLimit: 200,
+                });
+                setSpApiKey("");
+                onNotify(`Connected SendPulse API sender: ${spEmail.trim()}`);
+                await onRefresh();
+              } catch (err) {
+                onNotify(`SendPulse connect failed: ${String(err)}`);
+              }
+            }}
+            className="rounded bg-teal-700 px-3 py-1.5 font-medium text-white hover:bg-teal-800"
+          >
+            Verify &amp; connect
+          </button>
+        </div>
+      </div>
+
       <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
         <div className="rounded-lg border border-hairline bg-surface p-4 text-xs">
           <div className="mb-2 flex items-center gap-1.5 font-semibold">

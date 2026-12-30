@@ -218,6 +218,12 @@ export const api = {
     password: string;
     dailyLimit?: number;
   }) => invoke<EmailAccount>("connect_smtp", payload),
+  connectSendpulseApi: (payload: {
+    emailAddress: string;
+    apiKey: string;
+    fromName?: string;
+    dailyLimit?: number;
+  }) => invoke<EmailAccount>("connect_sendpulse_api", payload),
   openExternalUrl: (url: string) =>
     isTauri() ? invoke<void>("open_external_url", { url }) : Promise.resolve(void window.open(url, "_blank")),
   connectGmailBrowser: (clientId: string, clientSecret?: string, loginHint?: string) =>
