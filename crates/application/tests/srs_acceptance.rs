@@ -560,7 +560,8 @@ async fn srs_08_continuous_discovery_sources_and_pause_control() {
 
     // Save a discovery source with Keychain API key (never stored in SQLite config)
     let initial_sources = app.list_discovery_sources().await.unwrap();
-    assert_eq!(initial_sources.len(), 4); // 4 free zero-key global sources auto-seeded!
+    assert_eq!(initial_sources.len(), 7); // 4 zero-key + Reddit + Quora/Forums + IndieHackers/PH/YC auto-seeded!
+    assert!(initial_sources.iter().any(|s| s.source_type == "reddit_intent"));
 
     let src = app
         .save_discovery_source(
@@ -574,7 +575,7 @@ async fn srs_08_continuous_discovery_sources_and_pause_control() {
         .await
         .unwrap();
     let listed = app.list_discovery_sources().await.unwrap();
-    assert_eq!(listed.len(), 5);
+    assert_eq!(listed.len(), 8);
     let saved = listed.iter().find(|s| s.id == src.id).unwrap();
     assert!(saved
         .configuration_json
@@ -600,9 +601,9 @@ async fn srs_08_continuous_discovery_sources_and_pause_control() {
     app.supervisor.resume_discovery();
     assert!(!app.get_worker_status().await.unwrap().discovery_paused);
 
-    // Manual trigger queues durable jobs for all 5 enabled sources
+    // Manual trigger queues durable jobs for all 8 enabled sources
     let queued = app.run_discovery_now().await.unwrap();
-    assert_eq!(queued, 5);
+    assert_eq!(queued, 8);
 
     // Region filter updates cleanly
     let regions = app.set_discovery_regions(vec!["europe".into(), "apac".into()]).await.unwrap();
@@ -613,7 +614,7 @@ async fn srs_08_continuous_discovery_sources_and_pause_control() {
     app.toggle_discovery_source(&src.id, false).await.unwrap();
     assert!(!app.list_discovery_sources().await.unwrap().iter().find(|s| s.id == src.id).unwrap().enabled);
     app.delete_discovery_source(&src.id).await.unwrap();
-    assert_eq!(app.list_discovery_sources().await.unwrap().len(), 4);
+    assert_eq!(app.list_discovery_sources().await.unwrap().len(), 7);
 
     // Quality gate rejects social/aggregator/spam leads and accepts strong ICP companies
     let mixed = vec![

@@ -16,8 +16,9 @@ pub use ai_engine::GeneratedEmailDraft;
 pub use database::CuratedLead;
 use database::{AgencyRepo, CompanyRepo, ContactRepo, CrmRepo, Database, EmailRepo, JobRepo, ResearchRepo};
 use discovery::{
-    discover_github_orgs, discover_hn_algolia, discover_osm_overpass,
-    discover_wikidata_companies, next_market_and_industry, parse_xlsx_companies, score_lead_quality, BraveSearchProvider,
+    discover_github_orgs, discover_hn_algolia, discover_indiehackers_ph, discover_osm_overpass,
+    discover_quora_forums_intent, discover_reddit_intent, discover_wikidata_companies,
+    next_market_and_industry, parse_xlsx_companies, score_lead_quality, BraveSearchProvider,
     DiscoveryService, GooglePlacesProvider, GoogleSearchCseProvider, LeadQualityPolicy,
     MarketLocation, PublicJsonFeedProvider, SerperSearchProvider,
 };
@@ -310,6 +311,24 @@ impl JobHandler for DiscoveryJobHandler {
         let discovered = match source.source_type.as_str() {
             "osm_overpass" => discover_osm_overpass(&market, limit).await?,
             "hn_algolia" => discover_hn_algolia(&query, limit).await?,
+            "reddit_intent" => {
+                let serper_key = build_enrichment_config(&self.db, &self.secrets, false)
+                    .await
+                    .serper_api_key;
+                discover_reddit_intent(&query, serper_key.as_deref(), limit).await?
+            }
+            "quora_forums" => {
+                let serper_key = build_enrichment_config(&self.db, &self.secrets, false)
+                    .await
+                    .serper_api_key;
+                discover_quora_forums_intent(&query, serper_key.as_deref(), limit).await?
+            }
+            "indiehackers_ph" => {
+                let serper_key = build_enrichment_config(&self.db, &self.secrets, false)
+                    .await
+                    .serper_api_key;
+                discover_indiehackers_ph(&query, serper_key.as_deref(), limit).await?
+            }
             "wikidata_companies" => {
                 let country_name = match market.country.as_str() {
                     "US" => "United States",

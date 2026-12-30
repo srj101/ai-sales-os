@@ -267,16 +267,10 @@ impl AgencyRepo {
             .collect())
     }
 
-    /// Seeds the 4 free, zero-key global discovery sources on first launch so continuous
-    /// lead collection works immediately across all major regions without API keys.
+    /// Seeds the built-in global discovery sources (free zero-key APIs plus Reddit/Quora/Startup
+    /// intent sources) using `INSERT OR IGNORE` so both new and existing installs get new sources
+    /// without duplicating or overriding user preferences.
     pub async fn seed_default_discovery_sources(&self) -> DomainResult<()> {
-        let count: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM discovery_sources")
-            .fetch_one(self.db.pool())
-            .await
-            .map_err(map_sqlx_err)?;
-        if count > 0 {
-            return Ok(());
-        }
         let now = now_iso();
         let defaults = [
             (
@@ -303,10 +297,28 @@ impl AgencyRepo {
                 "github_orgs",
                 serde_json::json!({ "limit": 10, "auto_research": true, "min_quality_score": 40 }).to_string(),
             ),
+            (
+                "src-reddit-intent",
+                "Reddit High-Intent Business Leads (Free / Serper)",
+                "reddit_intent",
+                serde_json::json!({ "limit": 20, "auto_research": true, "min_quality_score": 40 }).to_string(),
+            ),
+            (
+                "src-quora-forums",
+                "Quora & Business Forums Intent (Serper)",
+                "quora_forums",
+                serde_json::json!({ "limit": 15, "auto_research": true, "min_quality_score": 40 }).to_string(),
+            ),
+            (
+                "src-indiehackers-ph",
+                "Indie Hackers, Product Hunt & YC Startups (Serper)",
+                "indiehackers_ph",
+                serde_json::json!({ "limit": 15, "auto_research": true, "min_quality_score": 40 }).to_string(),
+            ),
         ];
         for (id, name, source_type, cfg) in defaults {
             sqlx::query(
-                "INSERT INTO discovery_sources (id, name, source_type, configuration_json, enabled, created_at)
+                "INSERT OR IGNORE INTO discovery_sources (id, name, source_type, configuration_json, enabled, created_at)
                  VALUES (?, ?, ?, ?, 1, ?)",
             )
             .bind(id)

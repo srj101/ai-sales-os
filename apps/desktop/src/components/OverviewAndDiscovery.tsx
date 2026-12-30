@@ -230,6 +230,9 @@ export function DiscoveryView(props: {
     | "hn_algolia"
     | "wikidata_companies"
     | "github_orgs"
+    | "reddit_intent"
+    | "quora_forums"
+    | "indiehackers_ph"
     | "public_json_feed"
     | "public_directory_page"
     | "google_places"
@@ -279,7 +282,10 @@ export function DiscoveryView(props: {
       srcType === "osm_overpass" ||
       srcType === "hn_algolia" ||
       srcType === "wikidata_companies" ||
-      srcType === "github_orgs";
+      srcType === "github_orgs" ||
+      srcType === "reddit_intent" ||
+      srcType === "quora_forums" ||
+      srcType === "indiehackers_ph";
     const cfg = isApiSearch
       ? {
           query: srcQuery.trim() || undefined,
@@ -549,6 +555,9 @@ export function DiscoveryView(props: {
           >
             <option value="osm_overpass">OpenStreetMap Global (Free · No Key)</option>
             <option value="hn_algolia">Hacker News Startups (Free · No Key)</option>
+            <option value="reddit_intent">Reddit High-Intent Leads (Free / Serper)</option>
+            <option value="quora_forums">Quora &amp; Business Forums Intent (Serper)</option>
+            <option value="indiehackers_ph">Indie Hackers / Product Hunt / YC (Serper)</option>
             <option value="wikidata_companies">Wikidata Software Companies (Free · No Key)</option>
             <option value="github_orgs">GitHub Public Tech Orgs (Free · Optional Token)</option>
             <option value="brave_search">Brave Web Search API (Free Tier · Keychain)</option>
@@ -558,7 +567,7 @@ export function DiscoveryView(props: {
             <option value="public_json_feed">Public JSON Directory Feed</option>
             <option value="public_directory_page">Public Directory Page</option>
           </select>
-          {["osm_overpass", "hn_algolia", "wikidata_companies", "github_orgs"].includes(srcType) ? (
+          {["osm_overpass", "hn_algolia", "reddit_intent", "quora_forums", "indiehackers_ph", "wikidata_companies", "github_orgs"].includes(srcType) ? (
             <>
               <input
                 value={srcQuery}
