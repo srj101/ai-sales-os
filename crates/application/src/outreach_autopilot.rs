@@ -432,10 +432,44 @@ pub async fn get_autopilot_status(db: &Database, secrets: &Arc<dyn SecretStore>)
     })
 }
 
+pub fn is_meeting_agreement(subject: &str, body: &str) -> bool {
+    let text = format!("{subject} {body}").to_lowercase();
+    let blockers = [
+        "can't", "cannot", "couldn't", "not ", "no,", "no.", "cancel", "reschedule",
+        "postpone", "busy", "conflict", "different time", "another time", "stop",
+        "unsubscribe", "wrong person", "don't",
+    ];
+    if blockers.iter().any(|b| text.contains(b)) {
+        return false;
+    }
+    let agrees = [
+        "yes", "sounds good", "works for me", "that works", "confirmed", "confirm",
+        "agreed", "let's meet", "lets meet", "see you", "locked in", "booked",
+        "good for me", "perfect", "great time", "count me in",
+    ];
+    agrees.iter().any(|a| text.contains(a))
+}
+
+pub fn is_safe_booking_reply(subject: &str, body: &str, classification: &str) -> bool {
+    let cls = classification.trim().to_lowercase();
+    if !(cls.contains("interest") || cls.contains("meeting") || cls.contains("positive")) {
+        return false;
+    }
+    let text = format!("{subject} {body}").to_lowercase();
+    let sensitive = [
+        "price", "pricing", "cost", "budget", "quote", "discount", "rate", "hourly",
+        "contract", "nda", "msa", "legal", "terms", "invoice", "refund", "guarantee",
+        "compliance", "hipaa", "soc2", "gdpr", "custom scope", "proposal", "unsubscribe",
+        "stop", "complaint", "angry", "spam",
+    ];
+    !sensitive.iter().any(|k| text.contains(k))
+}
+
 async fn draft_smart_replies(
     db: &Database,
     secrets: &Arc<dyn SecretStore>,
     local_ai_enabled: bool,
+    auto_reply_mode: &str,
 ) -> (u64, u64) {
     let mut drafted = 0u64;
     let mut suppressed = 0u64;
@@ -455,14 +489,11 @@ async fn draft_smart_replies(
         return (0, 0);
     }
     let email_repo = EmailRepo::new(db.clone());
-    let Some(acct) = email_repo
+    let default_acct = email_repo
         .list_accounts()
         .await
         .ok()
-        .and_then(|v| v.into_iter().find(|a| a.provider_type == "sendpulse_api" && a.status == "ready"))
-    else {
-        return (0, 0);
-    };
+        .and_then(|v| v.into_iter().find(|a| a.provider_type == "sendpulse_api" && a.status == "ready"));
     let agency_ctx = AgencyRepo::new(db.clone())
         .get_agency_profile()
         .await
@@ -484,17 +515,17 @@ async fn draft_smart_replies(
         let class: String = r.get::<Option<String>, _>("classification").unwrap_or_else(|| "question".into());
         let cid: Option<String> = r.get("contact_id");
         let lower_body = body.to_lowercase();
+        let sender_norm = sender.trim().to_lowercase();
 
         if class == "unsubscribe" || lower_body.contains("unsubscribe") || lower_body.trim() == "stop" {
-            let em = sender.trim().to_lowercase();
-            if em.contains('@') {
+            if sender_norm.contains('@') {
                 let _ = sqlx::query(
                     "INSERT INTO suppressions (id, email_normalized, reason, source, created_at)
                      VALUES (?, ?, 'Replied stop/unsubscribe', 'autopilot_reply', ?)
                      ON CONFLICT(email_normalized) DO NOTHING",
                 )
                 .bind(new_id())
-                .bind(&em)
+                .bind(&sender_norm)
                 .bind(now_iso())
                 .execute(db.pool())
                 .await;
@@ -507,7 +538,94 @@ async fn draft_smart_replies(
             continue;
         }
 
-        if let Some(contact_id) = cid {
+        // 1) Auto-confirm tentative meeting when client agrees (creates real Google Meet invite when GCal is connected!)
+        if is_meeting_agreement(&subj, &body) {
+            let pattern = format!("%{sender_norm}%");
+            let tentative_id: Option<String> = sqlx::query(
+                "SELECT id FROM meetings
+                 WHERE status = 'tentative'
+                   AND ((contact_id IS NOT NULL AND contact_id = ?) OR LOWER(COALESCE(notes, '')) LIKE ?)
+                 ORDER BY scheduled_at ASC LIMIT 1",
+            )
+            .bind(&cid)
+            .bind(&pattern)
+            .fetch_optional(db.pool())
+            .await
+            .ok()
+            .flatten()
+            .map(|mr| mr.get("id"));
+            if let Some(meeting_id) = tentative_id {
+                let _ = crate::google_calendar::confirm_meeting_with_google_meet(
+                    db,
+                    secrets,
+                    &meeting_id,
+                )
+                .await;
+            }
+        }
+
+        // 2) Safe auto-reply for simple interested/meeting replies when user enables `auto_safe`
+        let already_auto_replied: bool = sqlx::query(
+            "SELECT id FROM audit_logs WHERE action = 'autopilot_auto_reply' AND entity_id = ? LIMIT 1",
+        )
+        .bind(&mid)
+        .fetch_optional(db.pool())
+        .await
+        .ok()
+        .flatten()
+        .is_some();
+
+        if auto_reply_mode == "auto_safe"
+            && !already_auto_replied
+            && is_safe_booking_reply(&subj, &body, &class)
+            && sender_norm.contains('@')
+        {
+            if let Some(ref acct) = default_acct {
+                if let Some(ref kc_ref) = acct.keychain_reference {
+                    if let Ok(provider) = SendPulseEmailProvider::from_secret_store(
+                        kc_ref,
+                        Some("Salim Reza".into()),
+                        secrets.as_ref(),
+                    ) {
+                        let text = "Thanks for getting back to me!\n\nYou can pick whichever 30-minute slot works best for you here (it handles your timezone automatically): https://cogwright.online/contact/\n\nOnce you pick a time and confirm, I'll send over the Google Meet invite.\n\nBest,\nSalim Reza\nCogwright";
+                        let html = "<p>Thanks for getting back to me!</p><p>You can pick whichever 30-minute slot works best for you here (it handles your timezone automatically): <a href=\"https://cogwright.online/contact/\">Book a time</a></p><p>Once you pick a time and confirm, I'll send over the Google Meet invite.</p><p>Best,<br/>Salim Reza<br/>Cogwright</p>";
+                        let reply_subj = if subj.to_lowercase().starts_with("re:") {
+                            subj.clone()
+                        } else {
+                            format!("Re: {subj}")
+                        };
+                        let payload = domain::OutboundEmailPayload {
+                            from_email: acct.email_address.clone(),
+                            to_email: sender_norm.clone(),
+                            reply_to: Some(acct.email_address.clone()),
+                            subject: reply_subj,
+                            text_body: text.into(),
+                            html_body: Some(html.into()),
+                            message_id_header: None,
+                        };
+                        if domain::EmailProvider::send(&provider, payload).await.is_ok() {
+                            let _ = db
+                                .log_audit(
+                                    "autopilot_auto_reply",
+                                    Some("inbound_message"),
+                                    Some(&mid),
+                                    Some(json!({ "to": sender_norm })),
+                                )
+                                .await;
+                            let _ = sqlx::query("UPDATE inbound_messages SET requires_review = 0 WHERE id = ?")
+                                .bind(&mid)
+                                .execute(db.pool())
+                                .await;
+                            drafted += 1;
+                            continue;
+                        }
+                    }
+                }
+            }
+        }
+
+        // 3) Otherwise draft a smart reply for human review in Inbox
+        if let (Some(contact_id), Some(ref acct)) = (cid, &default_acct) {
             let reply = ai_engine::generate_reply_draft(
                 cloud_ref,
                 enrich.allow_local_ollama,
@@ -565,8 +683,9 @@ pub async fn run_autopilot_cycle(
     let now_s = now.to_rfc3339();
     let agency = AgencyRepo::new(db.clone());
 
-    // Always triage inbound replies into smart drafts / auto-suppressions when present.
-    let (replies_drafted, auto_suppressed) = draft_smart_replies(db, secrets, local_ai_enabled).await;
+    // Always triage inbound replies into meeting auto-confirmations, smart drafts, or auto-suppressions.
+    let (replies_drafted, auto_suppressed) =
+        draft_smart_replies(db, secrets, local_ai_enabled, &cfg.auto_reply_mode).await;
 
     if !cfg.enabled {
         let note = "Autopilot paused (enable in Analytics → Outreach Autopilot)".to_string();
@@ -791,5 +910,44 @@ mod tests {
             .bind(&now).execute(db.pool()).await.unwrap();
         let after = list_next_candidates(&db, true, 10).await.unwrap();
         assert!(after.is_empty());
+    }
+
+    #[test]
+    fn meeting_agreement_detects_yes_and_blocks_negations() {
+        assert!(is_meeting_agreement("Re: Discovery Call", "Yes, Tuesday works for me!"));
+        assert!(is_meeting_agreement("Re: Call", "Sounds good, see you then."));
+        assert!(is_meeting_agreement("Re: Call", "Confirmed, let's meet."));
+        assert!(!is_meeting_agreement("Re: Call", "Sorry, I can't make Tuesday, can we reschedule?"));
+        assert!(!is_meeting_agreement("Re: Call", "No, not interested. Please stop."));
+        assert!(!is_meeting_agreement("Re: Call", "Please cancel this call."));
+    }
+
+    #[test]
+    fn safe_booking_reply_blocks_pricing_and_legal() {
+        assert!(is_safe_booking_reply("Re: Idea", "Interested! Let's chat.", "interested"));
+        assert!(is_safe_booking_reply("Re: Idea", "Happy to hop on a quick call", "meeting_request"));
+        assert!(!is_safe_booking_reply("Re: Idea", "Sounds interesting, what's the pricing?", "interested"));
+        assert!(!is_safe_booking_reply("Re: Idea", "Send over your NDA and contract first", "interested"));
+        assert!(!is_safe_booking_reply("Re: Idea", "Please unsubscribe me", "unsubscribe"));
+    }
+
+    #[tokio::test]
+    async fn client_agreement_reply_auto_flags_tentative_meeting_honestly() {
+        let db = Database::open_in_memory().await.unwrap();
+        let secrets: Arc<dyn SecretStore> = Arc::new(security::InMemorySecretStore::new());
+        let now = now_iso();
+        sqlx::query("INSERT INTO meetings (id, title, scheduled_at, duration_minutes, status, notes, created_at) VALUES ('m-auto', 'Call: Ada', '2027-01-12T15:00:00Z', 30, 'tentative', 'Email: ada@acme.io', ?)")
+            .bind(&now).execute(db.pool()).await.unwrap();
+        sqlx::query("INSERT INTO email_threads (id, subject, last_message_at, status) VALUES ('th-1', 'Re: Call', ?, 'open')")
+            .bind(&now).execute(db.pool()).await.unwrap();
+        sqlx::query("INSERT INTO inbound_messages (id, thread_id, provider_message_id, sender, subject, body_text, received_at, classification, requires_review) VALUES ('im-1', 'th-1', 'pm-1', 'ada@acme.io', 'Re: Call', 'Yes, that time works for me!', ?, 'interested', 1)")
+            .bind(&now).execute(db.pool()).await.unwrap();
+
+        let _ = draft_smart_replies(&db, &secrets, false, "draft_only").await;
+        let status: String = sqlx::query_scalar("SELECT status FROM meetings WHERE id = 'm-auto'")
+            .fetch_one(db.pool())
+            .await
+            .unwrap();
+        assert_eq!(status, "agreed_pending_gcal");
     }
 }

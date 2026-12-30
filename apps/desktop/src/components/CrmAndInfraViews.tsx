@@ -732,6 +732,36 @@ export function AnalyticsView(props: {
             </p>
           </div>
           <div className="flex flex-wrap gap-1.5">
+            {autopilot && (
+              <button
+                type="button"
+                disabled={savingAutopilot}
+                onClick={async () => {
+                  setSavingAutopilot(true);
+                  try {
+                    const nextMode =
+                      autopilot.config.auto_reply_mode === "auto_safe" ? "draft_only" : "auto_safe";
+                    const next = await api.saveAutopilotConfig({
+                      ...autopilot.config,
+                      auto_reply_mode: nextMode,
+                    });
+                    setAutopilot(next);
+                    onNotify?.(
+                      nextMode === "auto_safe"
+                        ? "Reply mode: AUTO-SAFE (auto-replies to simple interested/meeting emails with booking link; pricing/legal stay in Inbox drafts)."
+                        : "Reply mode: DRAFT ONLY (all replies wait for your click).",
+                    );
+                  } catch (err) {
+                    onNotify?.(`Reply mode update failed: ${String(err)}`);
+                  } finally {
+                    setSavingAutopilot(false);
+                  }
+                }}
+                className="rounded border border-hairline bg-canvas px-2.5 py-1.5 text-[11px] font-medium hover:bg-surface disabled:opacity-50"
+              >
+                Reply mode: {autopilot.config.auto_reply_mode === "auto_safe" ? "Auto-safe" : "Draft only"}
+              </button>
+            )}
             <button
               type="button"
               onClick={handlePreviewCandidates}

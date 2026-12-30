@@ -1,7 +1,7 @@
 import { useEffect, useState } from "react";
 import { Calendar, CheckCircle2, Copy, ExternalLink, Plus, Trash2, Video } from "lucide-react";
 import { api } from "../lib/api";
-import type { Contact, Deal, Meeting, WebsiteSyncStatus } from "../lib/types";
+import type { Contact, Deal, GoogleCalendarStatus, Meeting, WebsiteSyncStatus } from "../lib/types";
 
 export function MeetingsView(props: {
   meetings: Meeting[];
@@ -21,13 +21,19 @@ export function MeetingsView(props: {
   const [dealId, setDealId] = useState("");
   const [meetingUrl, setMeetingUrl] = useState("");
   const [notes, setNotes] = useState("");
-  const [statusFilter, setStatusFilter] = useState<"all" | "scheduled" | "completed" | "cancelled">("all");
+  const [statusFilter, setStatusFilter] = useState<string>("all");
   const [bookingLink, setBookingLink] = useState("");
   const [webSync, setWebSync] = useState<WebsiteSyncStatus | null>(null);
   const [syncBusy, setSyncBusy] = useState(false);
+  const [gcal, setGcal] = useState<GoogleCalendarStatus | null>(null);
+  const [gcalClientId, setGcalClientId] = useState("");
+  const [gcalSecret, setGcalSecret] = useState("");
+  const [gcalBusy, setGcalBusy] = useState(false);
+  const [confirmingId, setConfirmingId] = useState<string | null>(null);
 
   const refreshWebSync = () => {
     api.getWebsiteSyncStatus().then(setWebSync).catch(() => {});
+    api.getGoogleCalendarStatus().then(setGcal).catch(() => {});
   };
 
   useEffect(() => {
@@ -143,6 +149,80 @@ export function MeetingsView(props: {
             <span>Website bookings: {webSync.synced_count}</span>
             <span>Last sync: {webSync.last_sync_at ?? "pending"}</span>
             {webSync.last_error && <span className="text-red-700">Error: {webSync.last_error}</span>}
+          </div>
+        )}
+      </div>
+
+      {/* Google Calendar + Auto Google Meet Room & Invites */}
+      <div className="rounded-lg border border-hairline bg-surface p-4">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div>
+            <div className="flex items-center gap-2">
+              <h3 className="text-sm font-semibold">Google Calendar &amp; Meet Auto-Invites</h3>
+              <span
+                className={`rounded-full px-2 py-0.5 font-mono text-[10px] font-semibold ${
+                  gcal?.connected ? "bg-emerald-50 text-emerald-800" : "bg-amber-50 text-amber-800"
+                }`}
+              >
+                {gcal?.connected
+                  ? `● connected${gcal.calendar_email ? ` (${gcal.calendar_email})` : ""}`
+                  : "not connected"}
+              </span>
+            </div>
+            <p className="mt-0.5 text-muted">
+              {gcal?.note ?? "When a client agrees to a time, AI Sales OS creates the Google Calendar event, generates a real Google Meet room, and emails invites & reminders (60m email + 10m popup) to both of you."}
+            </p>
+          </div>
+          {gcal?.connected && (
+            <button
+              onClick={async () => {
+                await api.disconnectGoogleCalendar();
+                refreshWebSync();
+                onNotify("Disconnected Google Calendar.");
+              }}
+              className="rounded border border-hairline bg-canvas px-2.5 py-1.5 text-[11px] hover:border-red-400 hover:text-red-700"
+            >
+              Disconnect
+            </button>
+          )}
+        </div>
+        {!gcal?.connected && (
+          <div className="mt-2.5 flex flex-wrap gap-2">
+            <input
+              value={gcalClientId}
+              onChange={(e) => setGcalClientId(e.target.value)}
+              placeholder="Google OAuth Client ID (.apps.googleusercontent.com)"
+              className="min-w-[260px] flex-1 rounded border border-hairline bg-canvas px-2.5 py-1.5 font-mono text-[11px]"
+            />
+            <input
+              type="password"
+              value={gcalSecret}
+              onChange={(e) => setGcalSecret(e.target.value)}
+              placeholder="Client Secret (optional for Desktop PKCE)"
+              className="min-w-[200px] rounded border border-hairline bg-canvas px-2.5 py-1.5 font-mono text-[11px]"
+            />
+            <button
+              disabled={gcalBusy || !gcalClientId.trim()}
+              onClick={async () => {
+                setGcalBusy(true);
+                try {
+                  const res = await api.connectGoogleCalendarBrowser(
+                    gcalClientId.trim(),
+                    gcalSecret.trim() || undefined,
+                  );
+                  setGcal(res);
+                  setGcalSecret("");
+                  onNotify("Google Calendar connected! Auto-Meet invites & reminders enabled.");
+                } catch (err) {
+                  onNotify(`Google Calendar OAuth failed: ${String(err)}`);
+                } finally {
+                  setGcalBusy(false);
+                }
+              }}
+              className="rounded bg-accent px-3 py-1.5 font-medium text-white hover:bg-blue-800 disabled:opacity-40"
+            >
+              {gcalBusy ? "Opening browser..." : "Connect Google Calendar"}
+            </button>
           </div>
         )}
       </div>
@@ -269,8 +349,8 @@ export function MeetingsView(props: {
       <div className="rounded-lg border border-hairline bg-surface p-4">
         <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
           <h3 className="text-sm font-semibold">Calendar & Meetings ({filtered.length})</h3>
-          <div className="flex gap-1.5 font-mono text-[10px]">
-            {(["all", "scheduled", "completed", "cancelled"] as const).map((st) => (
+          <div className="flex flex-wrap gap-1.5 font-mono text-[10px]">
+            {(["all", "tentative", "agreed_pending_gcal", "confirmed", "scheduled", "completed", "cancelled"] as const).map((st) => (
               <button
                 key={st}
                 onClick={() => setStatusFilter(st)}
@@ -280,7 +360,7 @@ export function MeetingsView(props: {
                     : "border-hairline bg-canvas text-muted"
                 }`}
               >
-                {st}
+                {st === "agreed_pending_gcal" ? "agreed (need gcal)" : st}
               </button>
             ))}
           </div>
@@ -305,14 +385,16 @@ export function MeetingsView(props: {
                       <span className="font-semibold text-ink">{m.title}</span>
                       <span
                         className={`rounded px-1.5 py-0.5 font-mono text-[10px] ${
-                          m.status === "completed"
+                          m.status === "confirmed" || m.status === "completed"
                             ? "bg-emerald-50 text-emerald-800"
-                            : m.status === "cancelled"
-                              ? "bg-red-50 text-red-800"
-                              : "bg-blue-50 text-accent"
+                            : m.status === "agreed_pending_gcal"
+                              ? "bg-amber-50 text-amber-800"
+                              : m.status === "cancelled"
+                                ? "bg-red-50 text-red-800"
+                                : "bg-blue-50 text-accent"
                         }`}
                       >
-                        {m.status}
+                        {m.status === "agreed_pending_gcal" ? "agreed · connect gcal" : m.status}
                       </span>
                     </div>
                     <div className="mt-0.5 font-mono text-[10px] text-muted">
@@ -337,7 +419,27 @@ export function MeetingsView(props: {
                     >
                       .ics invite
                     </button>
-                    {m.status === "scheduled" && (
+                    {(m.status === "tentative" || m.status === "agreed_pending_gcal" || m.status === "scheduled") && (
+                      <button
+                        disabled={confirmingId === m.id}
+                        onClick={async () => {
+                          setConfirmingId(m.id);
+                          try {
+                            const res = await api.confirmMeetingWithGoogleMeet(m.id);
+                            onNotify(res.note);
+                            await onRefresh();
+                          } catch (err) {
+                            onNotify(`Google Meet confirm failed: ${String(err)}`);
+                          } finally {
+                            setConfirmingId(null);
+                          }
+                        }}
+                        className="inline-flex items-center gap-1 rounded bg-emerald-700 px-2 py-1 text-[10px] font-medium text-white hover:bg-emerald-800 disabled:opacity-50"
+                      >
+                        <Video size={11} /> {confirmingId === m.id ? "Creating..." : "Confirm & Meet Invite"}
+                      </button>
+                    )}
+                    {(m.status === "scheduled" || m.status === "confirmed") && (
                       <button
                         onClick={async () => {
                           await api.updateMeetingStatus(m.id, "completed");

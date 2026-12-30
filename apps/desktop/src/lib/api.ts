@@ -11,6 +11,7 @@ import type {
   CampaignMetric,
   ClientEngagementRow,
   Company,
+  ConfirmedMeetResult,
   Contact,
   ContactExportResult,
   ContentCheckResult,
@@ -30,6 +31,7 @@ import type {
   EspSyncConfig,
   EspSyncResult,
   GeneratedEmailDraft,
+  GoogleCalendarStatus,
   InboundMessage,
   Job,
   Meeting,
@@ -534,4 +536,19 @@ export const api = {
     textBody: string;
     htmlBody?: string;
   }) => invoke("send_thread_reply", { ...payload, htmlBody: payload.htmlBody ?? null }),
+  getGoogleCalendarStatus: () =>
+    call<GoogleCalendarStatus>("get_google_calendar_status", undefined, {
+      connected: false,
+      calendar_email: null,
+      note: "Connect Google Calendar OAuth to auto-create Meet rooms and send invites/reminders.",
+    }),
+  connectGoogleCalendarBrowser: (clientId: string, clientSecret?: string, loginHint?: string) =>
+    invoke<GoogleCalendarStatus>("connect_google_calendar_browser", {
+      clientId,
+      clientSecret: clientSecret ?? null,
+      loginHint: loginHint ?? null,
+    }),
+  confirmMeetingWithGoogleMeet: (meetingId: string) =>
+    invoke<ConfirmedMeetResult>("confirm_meeting_with_google_meet", { meetingId }),
+  disconnectGoogleCalendar: () => invoke<void>("disconnect_google_calendar"),
 };

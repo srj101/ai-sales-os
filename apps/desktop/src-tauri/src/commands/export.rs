@@ -1,9 +1,9 @@
 use crate::state::AppState;
 use application::{
     AutopilotCandidate, AutopilotCycleResult, AutopilotStatus, ClientEngagementRow,
-    ContactExportResult, EngagementOverview, EspSyncConfig, EspSyncResult,
-    OutreachAutopilotConfig, PostgresSyncResult, PostgresSyncStatus, SendPulseEventsSyncResult,
-    WebsiteSyncStatus,
+    ConfirmedMeetResult, ContactExportResult, EngagementOverview, EspSyncConfig, EspSyncResult,
+    GoogleCalendarStatus, OutreachAutopilotConfig, PostgresSyncResult, PostgresSyncStatus,
+    SendPulseEventsSyncResult, WebsiteSyncStatus,
 };
 use tauri::State;
 
@@ -262,6 +262,52 @@ pub async fn send_thread_reply(
     state
         .services
         .send_thread_reply(&thread_id, &account_id, &to_email, &subject, &text_body, html_body)
+        .await
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub async fn get_google_calendar_status(
+    state: State<'_, AppState>,
+) -> Result<GoogleCalendarStatus, String> {
+    state
+        .services
+        .get_google_calendar_status()
+        .await
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub async fn connect_google_calendar_browser(
+    client_id: String,
+    client_secret: Option<String>,
+    login_hint: Option<String>,
+    state: State<'_, AppState>,
+) -> Result<GoogleCalendarStatus, String> {
+    state
+        .services
+        .connect_google_calendar_browser(client_id, client_secret, login_hint)
+        .await
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub async fn confirm_meeting_with_google_meet(
+    meeting_id: String,
+    state: State<'_, AppState>,
+) -> Result<ConfirmedMeetResult, String> {
+    state
+        .services
+        .confirm_meeting_with_google_meet(meeting_id)
+        .await
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub async fn disconnect_google_calendar(state: State<'_, AppState>) -> Result<(), String> {
+    state
+        .services
+        .disconnect_google_calendar()
         .await
         .map_err(|e| e.to_string())
 }

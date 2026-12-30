@@ -6,6 +6,8 @@ mod postgres_sync;
 pub use postgres_sync::*;
 mod website_sync;
 pub use website_sync::*;
+mod google_calendar;
+pub use google_calendar::*;
 mod outreach_autopilot;
 pub use outreach_autopilot::*;
 use analytics::AnalyticsService;

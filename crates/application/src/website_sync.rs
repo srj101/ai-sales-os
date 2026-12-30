@@ -112,7 +112,9 @@ pub async fn run_website_meeting_sync(
         let mt_status = match m.meeting_status.as_deref().unwrap_or("requested") {
             "cancelled" => "cancelled",
             "completed" => "completed",
-            _ => "scheduled",
+            "confirmed" => "confirmed",
+            // Requested slots stay tentative until client agrees & Google Meet invite is created.
+            _ => "tentative",
         };
         let notes = [
             format!("Email: {}", m.email.trim()),

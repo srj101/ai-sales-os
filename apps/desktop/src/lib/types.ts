@@ -391,6 +391,22 @@ export interface AutopilotCycleResult {
   note: string;
 }
 
+export interface GoogleCalendarStatus {
+  connected: boolean;
+  calendar_email: string | null;
+  note: string;
+}
+
+export interface ConfirmedMeetResult {
+  meeting_id: string;
+  status: string;
+  meet_url: string | null;
+  calendar_event_id: string | null;
+  attendee_email: string | null;
+  invites_sent: boolean;
+  note: string;
+}
+
 export interface EligibilityCheck {
   id: string;
   contact_id: string;
