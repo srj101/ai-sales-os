@@ -1,3 +1,4 @@
+mod ai_triage_agents;
 mod enrichment_agent;
 mod export_sync;
 pub use export_sync::*;
@@ -267,8 +268,11 @@ impl JobHandler for DiscoveryJobHandler {
             .and_then(|s| serde_json::from_str(s).ok())
             .unwrap_or_default();
 
-        // Pick next global rotating market (city/state/country + industry)
+        // Pick next global rotating market (city/state/country + industry) and persist cursor so restarts advance cleanly!
         let cur = self.cursor.fetch_add(1, Ordering::SeqCst);
+        let _ = database::AgencyRepo::new(self.db.clone())
+            .set_setting("discovery_cursor", serde_json::json!(cur + 1))
+            .await;
         let enabled_regions = self
             .regions
             .read()
@@ -927,6 +931,7 @@ impl AppServices {
             let mut last_inbox_bucket: u64 = 0;
             let mut last_pg_sync_bucket: u64 = 0;
             let enrichment_running = Arc::new(AtomicBool::new(false));
+            let triage_running = Arc::new(AtomicBool::new(false));
             let pg_sync_running = Arc::new(AtomicBool::new(false));
             loop {
                 let wait_secs = sched_interval.load(Ordering::SeqCst).max(30);
@@ -1036,6 +1041,24 @@ impl AppServices {
                             )
                             .await;
                             e_flag.store(false, Ordering::SeqCst);
+                        });
+                    }
+                    // 5b) Periodic Background AI Decision Agents (Opportunity Approval + REVIEW Contact Triage)
+                    if triage_running
+                        .compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst)
+                        .is_ok()
+                    {
+                        let t_db = sched_db.clone();
+                        let t_secrets = sched_secrets.clone();
+                        let t_bus = sched_bus.clone();
+                        let t_flag = triage_running.clone();
+                        tokio::spawn(async move {
+                            let _ = tokio::time::timeout(
+                                Duration::from_secs(120),
+                                ai_triage_agents::run_ai_triage_cycle(&t_db, &t_secrets, &t_bus),
+                            )
+                            .await;
+                            t_flag.store(false, Ordering::SeqCst);
                         });
                     }
                     // 7) Periodic Cloud Postgres mirror sync every 15 minutes (non-blocking, batched, 180s timeout!)

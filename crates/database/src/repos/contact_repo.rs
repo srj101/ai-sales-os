@@ -441,6 +441,11 @@ impl ContactRepo {
                     ORDER BY ev.checked_at DESC LIMIT 1
                 ) AS v_details_json,
                 (
+                    SELECT json_extract(al.details_json, '$.verdict') FROM audit_logs al
+                    WHERE al.action = 'ai_review_triage' AND al.entity_id = ct.id
+                    ORDER BY al.created_at DESC LIMIT 1
+                ) AS ai_triage_verdict,
+                (
                     SELECT ec.result FROM eligibility_checks ec
                     WHERE ec.contact_id = ct.id
                     ORDER BY ec.checked_at DESC LIMIT 1
@@ -532,6 +537,7 @@ impl ContactRepo {
             let eligibility_result: Option<String> = r.get("eligibility_result");
             let jurisdiction: Option<String> = r.get("jurisdiction");
             let company_status: String = r.get("company_status");
+            let ai_triage_verdict: Option<String> = r.get("ai_triage_verdict");
 
             let has_email = email_val
                 .as_deref()
@@ -553,6 +559,13 @@ impl ContactRepo {
                 ("red", "High bounce / invalid email".to_string())
             } else if company_status == "low_fit" {
                 ("red", "AI marked low buyer fit".to_string())
+            } else if ai_triage_verdict.as_deref() == Some("JUNK") {
+                ("red", "AI flagged mismatch / junk inbox".to_string())
+            } else if ai_triage_verdict.as_deref() == Some("PROMOTE")
+                && !is_role_based
+                && (email_status == "risky_catch_all" || catch_all)
+            {
+                ("green", "Ready — AI-approved direct catch-all (medium bounce risk)".to_string())
             } else if email_status == "unverified" {
                 ("yellow", "Auto-verifying in background".to_string())
             } else if email_status == "risky_catch_all" || catch_all {

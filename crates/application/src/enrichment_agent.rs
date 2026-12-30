@@ -200,7 +200,7 @@ Return ONLY valid JSON matching: \
     if cfg.allow_local_ollama {
         if let Some(o_model) = company_intelligence::detect_local_ollama_model().await {
             let client = reqwest::Client::builder()
-                .timeout(Duration::from_secs(25))
+                .timeout(Duration::from_secs(45))
                 .build()
                 .ok()?;
             let resp = client

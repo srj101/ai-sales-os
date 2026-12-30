@@ -107,14 +107,16 @@ async fn serper_search_raw(api_key: &str, query: &str, limit: usize) -> DomainRe
     let resp = client
         .post("https://google.serper.dev/search")
         .header("X-API-KEY", api_key)
-        .json(&json!({ "q": query, "num": limit.clamp(1, 20) }))
+        .json(&json!({ "q": query, "num": limit.clamp(1, 10) }))
         .send()
         .await
         .map_err(|e| DomainError::Provider(format!("serper community search failed: {e}")))?;
     let status = resp.status();
     if !status.is_success() {
+        let body_txt = resp.text().await.unwrap_or_default();
         return Err(DomainError::Provider(format!(
-            "serper community search HTTP {status}"
+            "serper community search HTTP {status}: {}",
+            &body_txt[..body_txt.len().min(160)]
         )));
     }
     let body: Value = resp
@@ -246,11 +248,21 @@ pub async fn discover_reddit_intent(
     };
 
     if let Some(key) = serper_api_key.filter(|s| !s.trim().is_empty()) {
-        let q = format!(
-            "site:reddit.com (r/entrepreneur OR r/smallbusiness OR r/startups OR r/SaaS OR r/automation OR r/ecommerce) \
-             (\"looking for\" OR \"need help\" OR \"recommend\" OR \"built\") \"{topic}\""
-        );
-        if let Ok(items) = serper_search_raw(key, &q, limit.clamp(5, 20)).await {
+        let subs = [
+            "r/startups",
+            "r/entrepreneur",
+            "r/smallbusiness",
+            "r/SaaS",
+            "r/automation",
+            "r/ecommerce",
+        ];
+        let sub_idx = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_secs() as usize)
+            .unwrap_or(0)
+            % subs.len();
+        let q = format!("site:reddit.com/{} \"looking for\" {topic}", subs[sub_idx]);
+        if let Ok(items) = serper_search_raw(key, &q, limit.clamp(5, 10)).await {
             let parsed = parse_serper_community_items(&items, "reddit_intent", "Reddit", topic);
             if !parsed.is_empty() {
                 return Ok(parsed);
@@ -311,11 +323,19 @@ pub async fn discover_quora_forums_intent(
     } else {
         query.trim()
     };
-    let q = format!(
-        "(site:quora.com OR site:indiehackers.com OR site:stackoverflow.com) \
-         (\"recommend\" OR \"looking for\" OR \"best agency\" OR \"need help\") \"{topic}\""
-    );
-    let items = serper_search_raw(key, &q, limit.clamp(5, 20)).await?;
+    // Free-tier Serper disallows parenthesized (site:a OR site:b) — rotate clean single-site queries.
+    let sites = [
+        "site:quora.com",
+        "site:indiehackers.com",
+        "site:stackoverflow.com",
+    ];
+    let idx = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs() as usize)
+        .unwrap_or(0)
+        % sites.len();
+    let q = format!("{} recommend \"{topic}\"", sites[idx]);
+    let items = serper_search_raw(key, &q, limit.clamp(5, 10)).await?;
     Ok(parse_serper_community_items(
         &items,
         "quora_forums",
@@ -344,10 +364,18 @@ pub async fn discover_indiehackers_ph(
     } else {
         query.trim()
     };
-    let q = format!(
-        "(site:indiehackers.com/product OR site:producthunt.com/products OR site:ycombinator.com/companies) \"{topic}\""
-    );
-    let items = serper_search_raw(key, &q, limit.clamp(5, 20)).await?;
+    let sites = [
+        "site:indiehackers.com/product",
+        "site:producthunt.com/products",
+        "site:ycombinator.com/companies",
+    ];
+    let idx = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs() as usize)
+        .unwrap_or(0)
+        % sites.len();
+    let q = format!("{} {topic}", sites[idx]);
+    let items = serper_search_raw(key, &q, limit.clamp(5, 10)).await?;
     Ok(parse_serper_community_items(
         &items,
         "indiehackers_ph",
