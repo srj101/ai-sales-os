@@ -390,6 +390,20 @@ impl JobHandler for DiscoveryJobHandler {
                 discover_github_orgs(&query, Some(&market.country), token.as_deref(), limit).await?
             }
             "google_places" => {
+                let daily_cap = cfg["daily_request_cap"].as_u64().unwrap_or(25);
+                let monthly_cap = cfg["monthly_request_cap"].as_u64().unwrap_or(800);
+                match reserve_metered_discovery_quota(&self.db, &source.id, daily_cap, monthly_cap).await {
+                    Ok((d, m)) => {
+                        emit_progress(
+                            "quota_ok",
+                            format!("Google Places free-tier usage: {d}/{daily_cap} today · {m}/{monthly_cap} this month"),
+                        );
+                    }
+                    Err(msg) => {
+                        emit_progress("quota_guard", msg);
+                        return Ok(());
+                    }
+                }
                 let kc_ref = cfg["keychain_reference"].as_str().ok_or_else(|| {
                     DomainError::Security("google_places source missing keychain_reference".into())
                 })?;
@@ -2962,5 +2976,87 @@ impl AppServices {
 
     pub async fn get_pipeline_metrics(&self) -> DomainResult<Vec<PipelineMetric>> {
         self.analytics.pipeline_metrics().await
+    }
+}
+
+async fn reserve_metered_discovery_quota_at(
+    db: &Database,
+    source_id: &str,
+    daily_cap: u64,
+    monthly_cap: u64,
+    today: &str,
+    month: &str,
+) -> Result<(u64, u64), String> {
+    let key = format!("discovery_quota:{source_id}");
+    let repo = AgencyRepo::new(db.clone());
+    let cur = repo
+        .get_setting(&key)
+        .await
+        .ok()
+        .flatten()
+        .unwrap_or_default();
+    let day_count = if cur["day"].as_str() == Some(today) {
+        cur["day_count"].as_u64().unwrap_or(0)
+    } else {
+        0
+    };
+    let month_count = if cur["month"].as_str() == Some(month) {
+        cur["month_count"].as_u64().unwrap_or(0)
+    } else {
+        0
+    };
+    if day_count >= daily_cap {
+        return Err(format!(
+            "Free-tier guard paused Google Places ({day_count}/{daily_cap} today · {month_count}/{monthly_cap} this month) — resumes tomorrow UTC"
+        ));
+    }
+    if month_count >= monthly_cap {
+        return Err(format!(
+            "Free-tier guard paused Google Places ({month_count}/{monthly_cap} this month) — resumes next month UTC"
+        ));
+    }
+    let next_day = day_count + 1;
+    let next_month = month_count + 1;
+    let _ = repo
+        .set_setting(
+            &key,
+            serde_json::json!({
+                "day": today,
+                "day_count": next_day,
+                "month": month,
+                "month_count": next_month,
+            }),
+        )
+        .await;
+    Ok((next_day, next_month))
+}
+
+async fn reserve_metered_discovery_quota(
+    db: &Database,
+    source_id: &str,
+    daily_cap: u64,
+    monthly_cap: u64,
+) -> Result<(u64, u64), String> {
+    let now = chrono::Utc::now();
+    let today = now.format("%Y-%m-%d").to_string();
+    let month = now.format("%Y-%m").to_string();
+    reserve_metered_discovery_quota_at(db, source_id, daily_cap, monthly_cap, &today, &month).await
+}
+
+#[cfg(test)]
+mod quota_tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn metered_discovery_guard_blocks_daily_and_monthly_caps_and_resets() {
+        let db = Database::open_in_memory().await.unwrap();
+        assert_eq!(reserve_metered_discovery_quota_at(&db, "s1", 2, 3, "2026-12-01", "2026-12").await, Ok((1, 1)));
+        assert_eq!(reserve_metered_discovery_quota_at(&db, "s1", 2, 3, "2026-12-01", "2026-12").await, Ok((2, 2)));
+        assert!(reserve_metered_discovery_quota_at(&db, "s1", 2, 3, "2026-12-01", "2026-12").await.is_err());
+        // Next day resets day_count but preserves month_count.
+        assert_eq!(reserve_metered_discovery_quota_at(&db, "s1", 2, 3, "2026-12-02", "2026-12").await, Ok((1, 3)));
+        assert!(reserve_metered_discovery_quota_at(&db, "s1", 2, 3, "2026-12-02", "2026-12").await.is_err());
+        // Next month resets both.
+        assert_eq!(reserve_metered_discovery_quota_at(&db, "s1", 2, 3, "2027-01-01", "2027-01").await, Ok((1, 1)));
     }
 }
