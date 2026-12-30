@@ -560,6 +560,17 @@ export function CampaignsView(props: {
   );
 }
 
+function textToSimpleHtml(text: string): string {
+  const esc = text
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;");
+  return esc
+    .split(/\n{2,}/)
+    .map((para) => `<p>${para.replace(/\n/g, "<br/>")}</p>`)
+    .join("\n");
+}
+
 export function InboxView(props: {
   threads: EmailThread[];
   accounts: EmailAccount[];
@@ -570,46 +581,99 @@ export function InboxView(props: {
   const { threads, accounts, onScheduleMeeting, onRefresh, onNotify } = props;
   const [selected, setSelected] = useState<EmailThread | null>(null);
   const [messages, setMessages] = useState<InboundMessage[]>([]);
-  const [replyDraft, setReplyDraft] = useState("");
+  const [replyText, setReplyText] = useState("");
+  const [replyHtml, setReplyHtml] = useState("");
+  const [replyMode, setReplyMode] = useState<"text" | "html" | "preview">("text");
+  const [replyTo, setReplyTo] = useState("");
+  const [replySubject, setReplySubject] = useState("");
+  const [replyAccountId, setReplyAccountId] = useState("");
   const [replyBusy, setReplyBusy] = useState(false);
+  const [sendingReply, setSendingReply] = useState(false);
+  const [syncingReplies, setSyncingReplies] = useState(false);
+
+  const defaultAccount =
+    accounts.find((a) => a.provider_type === "sendpulse_api" && a.status === "ready") ??
+    accounts.find((a) => a.status === "ready") ??
+    accounts[0];
 
   const selectThread = async (t: EmailThread) => {
     setSelected(t);
-    setReplyDraft("");
-    setMessages(await api.getThreadMessages(t.id));
+    const msgs = await api.getThreadMessages(t.id);
+    setMessages(msgs);
+    const last = msgs[msgs.length - 1];
+    setReplyTo(last?.sender ?? "");
+    const rawSubj = t.subject ?? last?.subject ?? "";
+    setReplySubject(rawSubj.toLowerCase().startsWith("re:") ? rawSubj : `Re: ${rawSubj}`);
+    setReplyAccountId(defaultAccount?.id ?? "");
+    setReplyText("");
+    setReplyHtml("");
+    setReplyMode("text");
   };
+
+  const insertSnippet = (snippetText: string, snippetHtml: string) => {
+    if (replyMode === "html") {
+      setReplyHtml((prev) => (prev ? `${prev}\n${snippetHtml}` : snippetHtml));
+    } else {
+      setReplyText((prev) => {
+        const next = prev ? `${prev}${snippetText}` : snippetText.trimStart();
+        setReplyHtml(textToSimpleHtml(next));
+        return next;
+      });
+    }
+  };
+
+  const activeHtml = replyHtml.trim() ? replyHtml : textToSimpleHtml(replyText);
 
   return (
     <div className="space-y-3">
-      <div className="flex items-center justify-between">
+      <div className="flex flex-wrap items-center justify-between gap-2">
         <span className="text-xs text-muted">
-          Inbox syncs automatically every 5 minutes while the app is open. Replies stop active sequences; unsubscribes & bounces auto-suppress.
+          Replies arrive 24/7 via Cloudflare Email Worker (optional Gmail copy untouched). Sending replies strictly uses SendPulse (<span className="font-mono">hello@cogwright.online</span>).
         </span>
-        <button
-          onClick={async () => {
-            const acct = accounts.find((a) => a.imap_host);
-            if (!acct) {
-              onNotify("Connect an SMTP/IMAP account with an IMAP host in Email Accounts first.");
-              return;
-            }
-            try {
-              const count = await api.syncInbox(acct.id);
-              onNotify(`Synced ${count} new message(s) from ${acct.email_address}.`);
-              await onRefresh();
-            } catch (err) {
-              onNotify(`IMAP sync error: ${String(err)}`);
-            }
-          }}
-          className="inline-flex items-center gap-1.5 rounded border border-hairline bg-surface px-3 py-1.5 text-xs font-medium hover:border-accent"
-        >
-          <RefreshCw size={12} /> Sync IMAP now
-        </button>
+        <div className="flex gap-1.5">
+          <button
+            disabled={syncingReplies}
+            onClick={async () => {
+              setSyncingReplies(true);
+              try {
+                const count = await api.syncInboundRepliesNow();
+                onNotify(`Synced ${count} new repl${count === 1 ? "y" : "ies"} from Cloudflare Worker.`);
+                await onRefresh();
+              } catch (err) {
+                onNotify(`Reply sync error: ${String(err)}`);
+              } finally {
+                setSyncingReplies(false);
+              }
+            }}
+            className="inline-flex items-center gap-1.5 rounded border border-hairline bg-surface px-3 py-1.5 text-xs font-medium hover:border-accent disabled:opacity-50"
+          >
+            <RefreshCw size={12} className={syncingReplies ? "animate-spin" : ""} /> Sync Replies
+          </button>
+          {accounts.some((a) => a.imap_host) && (
+            <button
+              onClick={async () => {
+                const acct = accounts.find((a) => a.imap_host);
+                if (!acct) return;
+                try {
+                  const count = await api.syncInbox(acct.id);
+                  onNotify(`Synced ${count} new message(s) from ${acct.email_address}.`);
+                  await onRefresh();
+                } catch (err) {
+                  onNotify(`IMAP sync error: ${String(err)}`);
+                }
+              }}
+              className="inline-flex items-center gap-1.5 rounded border border-hairline bg-surface px-3 py-1.5 text-xs font-medium hover:border-accent"
+            >
+              <RefreshCw size={12} /> Sync IMAP
+            </button>
+          )}
+        </div>
       </div>
 
       <div className="grid grid-cols-1 gap-4 lg:grid-cols-3">
         <div className="space-y-1.5 rounded-lg border border-hairline bg-surface p-2">
           {threads.length === 0 ? (
-            <p className="p-3 text-xs text-muted">No synced reply threads yet.</p>
+            <p className="p-3 text-xs text-muted">No synced reply threads yet. Click &quot;Sync Replies&quot; to pull latest replies.</p>
           ) : (
             threads.map((t) => (
               <button
@@ -620,7 +684,10 @@ export function InboxView(props: {
                 }`}
               >
                 <div className="truncate font-medium">{t.subject ?? "(No subject)"}</div>
-                <div className="font-mono text-[10px] text-muted">{t.status}</div>
+                <div className="flex items-center justify-between font-mono text-[10px] text-muted">
+                  <span>{t.status}</span>
+                  <span>{t.last_message_at ? t.last_message_at.slice(0, 10) : ""}</span>
+                </div>
               </button>
             ))
           )}
@@ -628,12 +695,12 @@ export function InboxView(props: {
 
         <div className="rounded-lg border border-hairline bg-surface p-4 text-xs lg:col-span-2">
           {!selected ? (
-            <p className="text-muted">Select a conversation thread to view messages, AI reply suggestions, and quick CRM actions.</p>
+            <p className="text-muted">Select a conversation thread to view messages, compose Plain Text or HTML replies, and send directly via SendPulse.</p>
           ) : (
             <div className="space-y-3">
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <h3 className="text-sm font-semibold">{selected.subject}</h3>
-                <div className="flex gap-1.5">
+                <div className="flex flex-wrap gap-1.5">
                   {onScheduleMeeting && (
                     <button
                       onClick={onScheduleMeeting}
@@ -663,8 +730,9 @@ export function InboxView(props: {
                           last.body_text ?? "",
                           last.classification ?? "interested",
                         );
-                        setReplyDraft(gen.text_body);
-                        onNotify(`Suggested reply drafted via ${gen.used_provider} (review before sending).`);
+                        setReplyText(gen.text_body);
+                        setReplyHtml(gen.html_body || textToSimpleHtml(gen.text_body));
+                        onNotify(`AI reply drafted via ${gen.used_provider} — review & click Send Reply.`);
                       } catch (err) {
                         onNotify(`Reply draft error: ${String(err)}`);
                       } finally {
@@ -677,58 +745,173 @@ export function InboxView(props: {
                   </button>
                 </div>
               </div>
-              {messages.map((m) => (
-                <div key={m.id} className="rounded border border-hairline bg-canvas p-3">
-                  <div className="flex items-center justify-between font-mono text-[10px] text-muted">
-                    <span>From: {m.sender}</span>
-                    <span className="rounded bg-white px-1.5 py-0.5 text-ink">
-                      {m.classification ?? "unclassified"}
-                    </span>
+
+              <div className="max-h-64 space-y-2 overflow-y-auto pr-1">
+                {messages.map((m) => (
+                  <div key={m.id} className="rounded border border-hairline bg-canvas p-3">
+                    <div className="flex flex-wrap items-center justify-between gap-2 font-mono text-[10px] text-muted">
+                      <span>From: {m.sender} · {m.received_at.slice(0, 16).replace("T", " ")}</span>
+                      <span className="rounded bg-white px-1.5 py-0.5 text-ink">
+                        {m.classification ?? "unclassified"}
+                      </span>
+                    </div>
+                    <p className="mt-2 whitespace-pre-wrap">{m.body_text}</p>
                   </div>
-                  <p className="mt-2 whitespace-pre-wrap">{m.body_text}</p>
+                ))}
+              </div>
+
+              <div className="space-y-2 border-t border-hairline pt-3">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="font-semibold">Reply from AI Sales OS (Text + HTML)</div>
+                  <div className="flex rounded border border-hairline bg-canvas p-0.5 text-[10px]">
+                    {(["text", "html", "preview"] as const).map((m) => (
+                      <button
+                        key={m}
+                        type="button"
+                        onClick={() => {
+                          if (m === "html" && !replyHtml.trim() && replyText.trim()) {
+                            setReplyHtml(textToSimpleHtml(replyText));
+                          }
+                          setReplyMode(m);
+                        }}
+                        className={`rounded px-2 py-0.5 font-medium ${
+                          replyMode === m ? "bg-surface text-ink shadow-sm" : "text-muted hover:text-ink"
+                        }`}
+                      >
+                        {m === "text" ? "Plain Text" : m === "html" ? "HTML Source" : "Live Preview"}
+                      </button>
+                    ))}
+                  </div>
                 </div>
-              ))}
-              {replyDraft && (
-                <div className="space-y-2 border-t border-hairline pt-3">
-                  <div className="font-semibold">Suggested reply (human review required)</div>
+
+                <div className="grid grid-cols-1 gap-2 sm:grid-cols-3 text-[11px]">
+                  <select
+                    value={replyAccountId || defaultAccount?.id || ""}
+                    onChange={(e) => setReplyAccountId(e.target.value)}
+                    className="rounded border border-hairline bg-canvas px-2 py-1"
+                  >
+                    {accounts.map((a) => (
+                      <option key={a.id} value={a.id}>
+                        From: {a.email_address} ({a.provider_type === "sendpulse_api" ? "SendPulse" : a.provider_type})
+                      </option>
+                    ))}
+                  </select>
+                  <input
+                    type="email"
+                    value={replyTo}
+                    onChange={(e) => setReplyTo(e.target.value)}
+                    placeholder="To email"
+                    className="rounded border border-hairline bg-canvas px-2 py-1 font-mono"
+                  />
+                  <input
+                    type="text"
+                    value={replySubject}
+                    onChange={(e) => setReplySubject(e.target.value)}
+                    placeholder="Subject"
+                    className="rounded border border-hairline bg-canvas px-2 py-1"
+                  />
+                </div>
+
+                <div className="flex flex-wrap gap-1 text-[10px]">
+                  <button type="button" onClick={() => insertSnippet(" **bold** ", "<strong>bold</strong>")} className="rounded border border-hairline bg-canvas px-2 py-0.5 font-semibold hover:border-accent">B</button>
+                  <button type="button" onClick={() => insertSnippet(" _italic_ ", "<em>italic</em>")} className="rounded border border-hairline bg-canvas px-2 py-0.5 italic hover:border-accent">I</button>
+                  <button type="button" onClick={() => insertSnippet("\n- Point 1\n- Point 2\n", "<ul><li>Point 1</li><li>Point 2</li></ul>")} className="rounded border border-hairline bg-canvas px-2 py-0.5 hover:border-accent">• List</button>
+                  <button type="button" onClick={() => insertSnippet(" https://example.com ", '<a href="https://example.com">link</a>')} className="rounded border border-hairline bg-canvas px-2 py-0.5 hover:border-accent">Link</button>
+                  <button type="button" onClick={() => insertSnippet("\n\nBook a quick slot here: https://cogwright.online/contact/\n", '<p><a href="https://cogwright.online/contact/">Book a quick call</a></p>')} className="rounded border border-hairline bg-canvas px-2 py-0.5 text-emerald-700 hover:border-emerald-500">+ Booking CTA</button>
+                  <button type="button" onClick={() => insertSnippet("\n\nBest,\nSalim Reza\nCogwright · https://cogwright.online", '<p>Best,<br/><strong>Salim Reza</strong><br/>Cogwright · <a href="https://cogwright.online">cogwright.online</a></p>')} className="rounded border border-hairline bg-canvas px-2 py-0.5 hover:border-accent">+ Signature</button>
+                </div>
+
+                {replyMode === "text" && (
                   <textarea
-                    value={replyDraft}
-                    onChange={(e) => setReplyDraft(e.target.value)}
-                    rows={4}
+                    value={replyText}
+                    onChange={(e) => {
+                      const val = e.target.value;
+                      setReplyText(val);
+                      setReplyHtml(textToSimpleHtml(val));
+                    }}
+                    placeholder="Write your reply here (auto-generates clean HTML too)..."
+                    rows={5}
+                    className="w-full rounded border border-hairline bg-canvas p-2.5 text-[12px]"
+                  />
+                )}
+                {replyMode === "html" && (
+                  <textarea
+                    value={replyHtml}
+                    onChange={(e) => setReplyHtml(e.target.value)}
+                    placeholder="<p>Hi there,</p><p>Write rich HTML email reply here...</p>"
+                    rows={6}
                     className="w-full rounded border border-hairline bg-canvas p-2.5 font-mono text-[11px]"
                   />
-                  <div className="flex justify-end gap-2">
-                    <button
-                      onClick={async () => {
-                        const aid = accounts[0]?.id;
-                        const cid = selected.contact_id;
-                        if (!aid || !cid) {
-                          try {
-                            await navigator.clipboard.writeText(replyDraft);
-                            onNotify("Copied reply text to clipboard (link contact & account to save as draft).");
-                          } catch {
-                            onNotify("Connect an email account and link a contact to save as draft.");
-                          }
-                          return;
-                        }
-                        await api.createEmailDraft({
-                          contactId: cid,
+                )}
+                {replyMode === "preview" && (
+                  <iframe
+                    title="HTML reply preview"
+                    sandbox=""
+                    srcDoc={`<!doctype html><html><body style="font-family:Inter,system-ui,sans-serif;font-size:14px;line-height:1.5;color:#111;padding:12px;">${activeHtml}</body></html>`}
+                    className="h-44 w-full rounded border border-hairline bg-white"
+                  />
+                )}
+
+                <div className="flex flex-wrap items-center justify-end gap-2">
+                  <button
+                    type="button"
+                    disabled={!replyText.trim() && !replyHtml.trim()}
+                    onClick={async () => {
+                      const aid = replyAccountId || defaultAccount?.id;
+                      const cid = selected.contact_id;
+                      if (!aid || !cid) {
+                        onNotify("Save as draft requires a linked contact — you can still click Send Reply directly.");
+                        return;
+                      }
+                      await api.createEmailDraft({
+                        contactId: cid,
+                        accountId: aid,
+                        subject: replySubject || `Re: ${selected.subject ?? ""}`,
+                        textBody: replyText || activeHtml.replace(/<[^>]+>/g, " "),
+                        htmlBody: activeHtml,
+                      });
+                      onNotify("Saved reply as draft in Campaigns.");
+                      await onRefresh();
+                    }}
+                    className="rounded border border-hairline bg-canvas px-3 py-1.5 font-medium hover:border-accent disabled:opacity-50"
+                  >
+                    Save as draft
+                  </button>
+                  <button
+                    type="button"
+                    disabled={sendingReply || (!replyText.trim() && !replyHtml.trim()) || !replyTo.trim()}
+                    onClick={async () => {
+                      const aid = replyAccountId || defaultAccount?.id;
+                      if (!aid) {
+                        onNotify("Configure a ready SendPulse account in Email Accounts first.");
+                        return;
+                      }
+                      setSendingReply(true);
+                      try {
+                        await api.sendThreadReply({
+                          threadId: selected.id,
                           accountId: aid,
-                          subject: `Re: ${selected.subject ?? ""}`,
-                          textBody: replyDraft,
-                          htmlBody: `<p>${replyDraft.replace(/\n/g, "<br/>")}</p>`,
+                          toEmail: replyTo.trim(),
+                          subject: replySubject.trim() || `Re: ${selected.subject ?? ""}`,
+                          textBody: replyText.trim() || activeHtml.replace(/<[^>]+>/g, " ").trim(),
+                          htmlBody: activeHtml,
                         });
-                        setReplyDraft("");
-                        onNotify("Saved reply as approval-locked draft in Campaigns.");
+                        setReplyText("");
+                        setReplyHtml("");
+                        onNotify(`Reply sent to ${replyTo.trim()} via SendPulse!`);
                         await onRefresh();
-                      }}
-                      className="rounded bg-accent px-3 py-1.5 font-medium text-white hover:bg-blue-800"
-                    >
-                      Save as approval draft
-                    </button>
-                  </div>
+                      } catch (err) {
+                        onNotify(`Send reply error: ${String(err)}`);
+                      } finally {
+                        setSendingReply(false);
+                      }
+                    }}
+                    className="rounded bg-accent px-3 py-1.5 font-semibold text-white hover:bg-blue-800 disabled:opacity-50"
+                  >
+                    {sendingReply ? "Sending..." : "Send Reply via SendPulse"}
+                  </button>
                 </div>
-              )}
+              </div>
             </div>
           )}
         </div>

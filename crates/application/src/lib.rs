@@ -1608,6 +1608,130 @@ impl AppServices {
         }
     }
 
+    pub async fn sync_inbound_replies_now(&self) -> DomainResult<u64> {
+        website_sync::run_inbound_replies_sync(&self.db, &self.secrets).await
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub async fn send_thread_reply(
+        &self,
+        thread_id: &str,
+        account_id: &str,
+        to_email: &str,
+        subject: &str,
+        text_body: &str,
+        html_body: Option<String>,
+    ) -> DomainResult<SendResult> {
+        use domain::{compute_draft_hash, EmailProvider, OutboundEmailPayload};
+        let to = to_email.trim().to_string();
+        if !to.contains('@') {
+            return Err(DomainError::Validation("Valid recipient email is required".into()));
+        }
+        let clean_text = text_body.trim().to_string();
+        let clean_html = html_body
+            .map(|h| h.trim().to_string())
+            .filter(|h| !h.is_empty());
+        if clean_text.is_empty() && clean_html.is_none() {
+            return Err(DomainError::Validation("Reply body cannot be empty".into()));
+        }
+        let acct = self.email_repo.get_account(account_id).await?;
+        let kc_ref = acct
+            .keychain_reference
+            .clone()
+            .ok_or_else(|| DomainError::Security("email account missing Keychain reference".into()))?;
+        let final_html = clean_html.clone().unwrap_or_else(|| {
+            clean_text
+                .split("\n\n")
+                .map(|p| format!("<p>{}</p>", p.replace('\n', "<br/>")))
+                .collect::<Vec<_>>()
+                .join("")
+        });
+        let req = OutboundEmailPayload {
+            from_email: acct.email_address.clone(),
+            to_email: to.clone(),
+            reply_to: Some(acct.email_address.clone()),
+            subject: subject.trim().to_string(),
+            text_body: if clean_text.is_empty() {
+                final_html.clone()
+            } else {
+                clean_text.clone()
+            },
+            html_body: Some(final_html.clone()),
+            message_id_header: None,
+        };
+        let res = if acct.provider_type == "gmail_oauth" {
+            let provider = GmailApiProvider::from_secret_store(&kc_ref, self.secrets.as_ref())?;
+            provider.send(req).await?
+        } else if acct.provider_type == "sendpulse_api" {
+            let from_name = self
+                .agency_repo
+                .get_agency_profile()
+                .await
+                .ok()
+                .flatten()
+                .map(|a| a.name);
+            let provider =
+                SendPulseEmailProvider::from_secret_store(&kc_ref, from_name, self.secrets.as_ref())?;
+            provider.send(req).await?
+        } else {
+            let host = acct
+                .smtp_host
+                .ok_or_else(|| DomainError::Validation("account missing smtp_host".into()))?;
+            let port = acct.smtp_port.unwrap_or(587) as u16;
+            let cfg = SmtpConfig::from_account(host, port, acct.email_address.clone(), kc_ref);
+            let provider = SmtpEmailProvider::from_secret_store(cfg, self.secrets.as_ref())?;
+            provider.send(req).await?
+        };
+
+        let now = now_iso();
+        let contact_id = self
+            .email_repo
+            .find_contact_id_by_email(&to)
+            .await
+            .ok()
+            .flatten();
+        if let Some(cid) = contact_id {
+            let out_msg = OutboundMessage {
+                id: new_id(),
+                campaign_id: None,
+                contact_id: cid,
+                account_id: acct.id.clone(),
+                subject: Some(subject.trim().to_string()),
+                html_body: Some(final_html.clone()),
+                text_body: Some(clean_text.clone()),
+                status: "sent".into(),
+                approved_version_hash: Some(compute_draft_hash(subject.trim(), &clean_text, &final_html)),
+                approved_at: Some(now.clone()),
+                scheduled_at: Some(now.clone()),
+                sent_at: Some(now.clone()),
+                provider_message_id: res.provider_message_id.clone(),
+                created_at: now.clone(),
+            };
+            let _ = self.email_repo.create_outbound_draft(&out_msg).await;
+        }
+        let _ = sqlx::query(
+            "UPDATE email_threads SET status = 'replied', last_message_at = ? WHERE id = ?",
+        )
+        .bind(&now)
+        .bind(thread_id)
+        .execute(self.db.pool())
+        .await;
+        let _ = self
+            .db
+            .log_audit(
+                "thread_reply_sent",
+                Some("email_thread"),
+                Some(thread_id),
+                Some(serde_json::json!({
+                    "to": to,
+                    "from": acct.email_address,
+                    "provider_message_id": res.provider_message_id,
+                })),
+            )
+            .await;
+        Ok(res)
+    }
+
     pub async fn delete_sequence_step(&self, step_id: &str) -> DomainResult<()> {
         self.email_repo.delete_sequence_step(step_id).await
     }

@@ -172,6 +172,8 @@ pub fn run() {
             commands::export::save_autopilot_config,
             commands::export::preview_autopilot_candidates,
             commands::export::run_autopilot_cycle_now,
+            commands::export::sync_inbound_replies_now,
+            commands::export::send_thread_reply,
         ])
         .build(tauri::generate_context!())
         .expect("error building AI Sales OS Tauri app");

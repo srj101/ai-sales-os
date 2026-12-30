@@ -525,4 +525,13 @@ export const api = {
   previewAutopilotCandidates: (limit = 15) =>
     call<AutopilotCandidate[]>("preview_autopilot_candidates", { limit }, []),
   runAutopilotCycleNow: () => invoke<AutopilotCycleResult>("run_autopilot_cycle_now"),
+  syncInboundRepliesNow: () => invoke<number>("sync_inbound_replies_now"),
+  sendThreadReply: (payload: {
+    threadId: string;
+    accountId: string;
+    toEmail: string;
+    subject: string;
+    textBody: string;
+    htmlBody?: string;
+  }) => invoke("send_thread_reply", { ...payload, htmlBody: payload.htmlBody ?? null }),
 };

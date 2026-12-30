@@ -238,3 +238,30 @@ pub async fn run_autopilot_cycle_now(
         .await
         .map_err(|e| e.to_string())
 }
+
+#[tauri::command]
+pub async fn sync_inbound_replies_now(state: State<'_, AppState>) -> Result<u64, String> {
+    state
+        .services
+        .sync_inbound_replies_now()
+        .await
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+#[allow(clippy::too_many_arguments)]
+pub async fn send_thread_reply(
+    thread_id: String,
+    account_id: String,
+    to_email: String,
+    subject: String,
+    text_body: String,
+    html_body: Option<String>,
+    state: State<'_, AppState>,
+) -> Result<domain::SendResult, String> {
+    state
+        .services
+        .send_thread_reply(&thread_id, &account_id, &to_email, &subject, &text_body, html_body)
+        .await
+        .map_err(|e| e.to_string())
+}
