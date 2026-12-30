@@ -368,6 +368,7 @@ export interface AutopilotStatus {
   config: OutreachAutopilotConfig;
   sender_email: string | null;
   reply_inbox_connected: boolean;
+  reply_inbox_mode: string;
   warmup_week: number;
   effective_daily_cap: number;
   sent_today: number;

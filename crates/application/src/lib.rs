@@ -1096,6 +1096,11 @@ impl AppServices {
                             )
                             .await;
                             let _ = tokio::time::timeout(
+                                Duration::from_secs(30),
+                                website_sync::run_inbound_replies_sync(&w_db, &w_secrets),
+                            )
+                            .await;
+                            let _ = tokio::time::timeout(
                                 Duration::from_secs(60),
                                 outreach_autopilot::run_autopilot_cycle(&w_db, &w_secrets, w_local_ai, false),
                             )

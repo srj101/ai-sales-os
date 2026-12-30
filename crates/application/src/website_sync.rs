@@ -12,6 +12,8 @@ const KC_BOOKING_TOKEN: &str = "website/booking-sync-token";
 const SETTINGS_KEY: &str = "website_sync_status";
 const SP_SYNC_SETTINGS_KEY: &str = "sendpulse_events_sync_status";
 const SP_CURSOR_KEY: &str = "sendpulse_events_last_id";
+const REPLIES_SYNC_SETTINGS_KEY: &str = "inbound_replies_sync_status";
+const REPLIES_CURSOR_KEY: &str = "inbound_replies_last_id";
 const DEFAULT_SITE_URL: &str = "https://cogwright.online";
 const DND_COOLDOWN_DAYS: i64 = 7;
 const DND_MAX_UNANSWERED_SENDS: i64 = 3;
@@ -551,6 +553,143 @@ pub async fn run_sendpulse_events_sync(
         last_remote_id: max_id,
         synced_at: now,
     })
+}
+
+#[derive(Debug, Clone, Deserialize)]
+struct RemoteInboundReply {
+    id: i64,
+    #[serde(default)]
+    received_at: Option<String>,
+    #[serde(default)]
+    from_email: String,
+    #[serde(default)]
+    to_email: Option<String>,
+    #[serde(default)]
+    subject: Option<String>,
+    #[serde(default)]
+    body_text: Option<String>,
+    #[serde(default)]
+    message_id: Option<String>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+struct RemoteInboundRepliesResp {
+    #[serde(default)]
+    replies: Vec<RemoteInboundReply>,
+}
+
+pub async fn run_inbound_replies_sync(
+    db: &Database,
+    secrets: &Arc<dyn SecretStore>,
+) -> DomainResult<u64> {
+    let token = get_secret_nonblocking(secrets, KC_BOOKING_TOKEN)
+        .await
+        .filter(|s| !s.trim().is_empty())
+        .ok_or_else(|| {
+            DomainError::Security("website sync token not configured in Keychain".into())
+        })?;
+    let agency = database::AgencyRepo::new(db.clone());
+    let cursor = agency
+        .get_setting(REPLIES_CURSOR_KEY)
+        .await
+        .ok()
+        .flatten()
+        .and_then(|v| v.as_i64())
+        .unwrap_or(0)
+        .max(0);
+
+    let client = reqwest::Client::builder()
+        .timeout(Duration::from_secs(15))
+        .build()
+        .map_err(|e| DomainError::Provider(e.to_string()))?;
+    let url = format!("{DEFAULT_SITE_URL}/api/inbound-replies?since_id={cursor}");
+    let resp = client
+        .get(&url)
+        .bearer_auth(token.trim())
+        .send()
+        .await
+        .map_err(|e| DomainError::Provider(format!("inbound replies sync failed: {e}")))?;
+    let status = resp.status();
+    if !status.is_success() {
+        let body = resp.text().await.unwrap_or_default();
+        return Err(DomainError::Provider(format!(
+            "website /api/inbound-replies HTTP {status}: {}",
+            sanitize_err(&body)
+        )));
+    }
+    let parsed: RemoteInboundRepliesResp = resp
+        .json()
+        .await
+        .map_err(|e| DomainError::Provider(format!("invalid inbound replies JSON: {e}")))?;
+
+    let em_repo = database::EmailRepo::new(db.clone());
+    let inbox_svc = inbox_engine::InboxService::new(db.clone());
+    let now = now_iso();
+    let mut ingested = 0u64;
+    let mut max_id = cursor;
+
+    for rep in parsed.replies {
+        if rep.id > max_id {
+            max_id = rep.id;
+        }
+        let sender = rep.from_email.trim().to_lowercase();
+        if !sender.contains('@') {
+            continue;
+        }
+        let provider_msg_id = rep
+            .message_id
+            .as_deref()
+            .filter(|s| !s.trim().is_empty())
+            .map(str::to_string)
+            .unwrap_or_else(|| format!("cf-reply-{}", rep.id));
+        let received_at = rep
+            .received_at
+            .as_deref()
+            .filter(|s| !s.trim().is_empty())
+            .unwrap_or(&now)
+            .to_string();
+        let contact_id = em_repo.find_contact_id_by_email(&sender).await.ok().flatten();
+        let thread_id = format!("cf-thread-{}", contact_id.as_deref().unwrap_or(&sender));
+        let th = domain::EmailThread {
+            id: thread_id.clone(),
+            contact_id,
+            provider_thread_id: Some(provider_msg_id.clone()),
+            subject: rep.subject.clone(),
+            last_message_at: Some(received_at.clone()),
+            status: "open".into(),
+        };
+        let inbound = domain::InboundMessage {
+            id: new_id(),
+            thread_id,
+            provider_message_id: provider_msg_id,
+            sender: Some(sender),
+            recipient: rep.to_email.or_else(|| Some("hello@cogwright.online".into())),
+            subject: rep.subject,
+            body_text: rep.body_text,
+            body_html: None,
+            received_at,
+            classification: None,
+            classification_confidence: None,
+            requires_review: true,
+        };
+        if inbox_svc.ingest_reply(&th, inbound).await.is_ok() {
+            ingested += 1;
+        }
+    }
+
+    let _ = agency.set_setting(REPLIES_CURSOR_KEY, json!(max_id)).await;
+    let _ = agency
+        .set_setting(
+            REPLIES_SYNC_SETTINGS_KEY,
+            json!({
+                "last_sync_at": now,
+                "last_error": serde_json::Value::Null,
+                "last_remote_id": max_id,
+                "ingested_this_cycle": ingested,
+            }),
+        )
+        .await;
+    Ok(ingested)
 }
 
 #[derive(Default)]

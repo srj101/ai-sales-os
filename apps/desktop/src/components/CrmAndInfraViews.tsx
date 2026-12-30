@@ -789,19 +789,19 @@ export function AnalyticsView(props: {
             <div className="text-[10px] text-muted">{autopilot?.in_send_window ? "Open now" : "Queued for window"}</div>
           </div>
           <div className="rounded border border-hairline bg-canvas px-2.5 py-2">
-            <div className="text-[10px] text-muted font-sans">Reply Inbox</div>
+            <div className="text-[10px] text-muted font-sans">Reply Channel</div>
             <div className={`text-sm font-semibold ${autopilot?.reply_inbox_connected ? "text-emerald-600" : "text-amber-600"}`}>
-              {autopilot?.reply_inbox_connected ? "Connected" : "Not connected"}
+              {autopilot?.reply_inbox_mode ?? "Not connected"}
             </div>
             <div className="text-[10px] text-muted font-sans">
-              {autopilot?.reply_inbox_connected ? "Auto-reading replies" : "Connect Gmail to read replies"}
+              {autopilot?.reply_inbox_connected ? "Gmail optional copy only" : "Configure Worker or IMAP"}
             </div>
           </div>
         </div>
 
         {!autopilot?.reply_inbox_connected && (
           <div className="mt-2.5 rounded border border-amber-500/30 bg-amber-500/10 px-3 py-1.5 text-[11px] text-amber-800 dark:text-amber-200">
-            Cloudflare forwards <span className="font-mono">hello@cogwright.online</span> replies to Gmail — connect Gmail in <strong>Email Accounts</strong> so AI Sales OS can read client replies automatically and draft smart responses.
+            Configure Cloudflare Email Worker sync token or IMAP in <strong>Email Accounts</strong> to read incoming replies. Outbound replies always send via SendPulse (<span className="font-mono">hello@cogwright.online</span>).
           </div>
         )}
 

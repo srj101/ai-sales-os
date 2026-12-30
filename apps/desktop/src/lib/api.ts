@@ -507,6 +507,7 @@ export const api = {
       },
       sender_email: null,
       reply_inbox_connected: false,
+      reply_inbox_mode: "Not connected",
       warmup_week: 1,
       effective_daily_cap: 20,
       sent_today: 0,

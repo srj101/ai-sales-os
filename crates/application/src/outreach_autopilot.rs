@@ -79,6 +79,7 @@ pub struct AutopilotStatus {
     pub config: OutreachAutopilotConfig,
     pub sender_email: Option<String>,
     pub reply_inbox_connected: bool,
+    pub reply_inbox_mode: String,
     pub warmup_week: u64,
     pub effective_daily_cap: u64,
     pub sent_today: u64,
@@ -377,7 +378,7 @@ async fn count_sends(db: &Database) -> (u64, u64, Option<String>) {
     (sent_today.max(0) as u64, sent_month.max(0) as u64, last_send_at)
 }
 
-pub async fn get_autopilot_status(db: &Database) -> DomainResult<AutopilotStatus> {
+pub async fn get_autopilot_status(db: &Database, secrets: &Arc<dyn SecretStore>) -> DomainResult<AutopilotStatus> {
     let cfg = load_autopilot_config(db).await;
     let now = chrono::Utc::now();
     let (warmup_week, effective_daily_cap) = compute_effective_daily_cap(&cfg, now);
@@ -390,7 +391,20 @@ pub async fn get_autopilot_status(db: &Database) -> DomainResult<AutopilotStatus
         .find(|a| a.provider_type == "sendpulse_api" && a.status == "ready")
         .or_else(|| accounts.iter().find(|a| a.status == "ready"))
         .map(|a| a.email_address.clone());
-    let reply_inbox_connected = accounts.iter().any(|a| a.imap_host.is_some() || a.provider_type == "gmail_oauth");
+    let has_cf_worker = get_secret_nonblocking(secrets, "website/booking-sync-token")
+        .await
+        .map(|s| !s.trim().is_empty())
+        .unwrap_or(false);
+    let has_imap = accounts
+        .iter()
+        .any(|a| a.imap_host.is_some() || a.provider_type == "gmail_oauth");
+    let (reply_inbox_connected, reply_inbox_mode) = if has_cf_worker {
+        (true, "Cloudflare → SendPulse".to_string())
+    } else if has_imap {
+        (true, "IMAP / Gmail".to_string())
+    } else {
+        (false, "Not connected".to_string())
+    };
     let state = AgencyRepo::new(db.clone())
         .get_setting(STATE_KEY)
         .await
@@ -408,6 +422,7 @@ pub async fn get_autopilot_status(db: &Database) -> DomainResult<AutopilotStatus
         eligible_pool_count: pool.len() as u64,
         sender_email,
         reply_inbox_connected,
+        reply_inbox_mode,
         last_send_at,
         last_cycle_at: state["last_cycle_at"].as_str().map(str::to_string),
         last_note: state["last_note"].as_str().map(str::to_string),
@@ -697,7 +712,7 @@ pub async fn run_autopilot_cycle(
 
 impl AppServices {
     pub async fn get_autopilot_status(&self) -> DomainResult<AutopilotStatus> {
-        get_autopilot_status(&self.db).await
+        get_autopilot_status(&self.db, &self.secrets).await
     }
 
     pub async fn save_autopilot_config(
@@ -705,7 +720,7 @@ impl AppServices {
         config: OutreachAutopilotConfig,
     ) -> DomainResult<AutopilotStatus> {
         save_autopilot_config(&self.db, config).await?;
-        get_autopilot_status(&self.db).await
+        get_autopilot_status(&self.db, &self.secrets).await
     }
 
     pub async fn preview_autopilot_candidates(&self, limit: usize) -> DomainResult<Vec<AutopilotCandidate>> {
