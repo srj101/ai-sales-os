@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { listen } from "@tauri-apps/api/event";
 import {
   BarChart3,
@@ -218,10 +218,32 @@ export default function App() {
   const pushLog = useCallback(
     (event: string, detail: string, level: "info" | "ok" | "warn" | "error" = "info") => {
       const ts = new Date().toISOString().slice(11, 19);
-      setLiveLogs((prev) => [{ ts, event, detail, level }, ...prev].slice(0, 80));
+      setLiveLogs((prev) => [...prev, { ts, event, detail, level }].slice(-200));
     },
     [],
   );
+
+  const refreshRef = useRef(refresh);
+  useEffect(() => {
+    refreshRef.current = refresh;
+  }, [refresh]);
+
+  const seededActivityRef = useRef(false);
+  useEffect(() => {
+    if (seededActivityRef.current || activity.length === 0) return;
+    seededActivityRef.current = true;
+    const recent = [...activity].reverse().slice(-12).map((a) => ({
+      ts: (a.created_at ?? "").slice(11, 19) || new Date().toISOString().slice(11, 19),
+      event: a.action,
+      detail: a.details_json ?? (a.entity_type ? `${a.entity_type} ${a.entity_id ?? ""}` : "activity"),
+      level: (a.action.includes("fail") || a.action.includes("error")
+        ? "error"
+        : a.action.includes("sync") || a.action.includes("import") || a.action.includes("approved")
+          ? "ok"
+          : "info") as "info" | "ok" | "warn" | "error",
+    }));
+    setLiveLogs((prev) => [...prev, ...recent].slice(-200));
+  }, [activity]);
 
   useEffect(() => {
     refresh();
@@ -229,7 +251,7 @@ export default function App() {
     return () => clearInterval(timer);
   }, [refresh]);
 
-  // Subscribe to real-time Tauri backend events for live streaming logs & progress.
+  // Subscribe once to real-time Tauri backend events (uses refreshRef so listeners never drop events).
   useEffect(() => {
     if (!isTauri()) return;
     const eventNames = [
@@ -261,15 +283,20 @@ export default function App() {
                     name === "discovery:company_found" ||
                     name === "research:completed" ||
                     stage === "saved" ||
-                    stage === "research_queued"
+                    stage === "research_queued" ||
+                    stage === "ai_opportunity_triage"
                   ? "ok"
                   : "info";
           const detail =
             name === "discovery:progress" && typeof p.message === "string"
               ? `[${String(p.source ?? "")}] ${p.message}`
-              : JSON.stringify(p);
+              : stage === "ai_opportunity_triage"
+                ? `approved=${String(p.approved ?? 0)} rejected=${String(p.rejected ?? 0)} (${String(p.model ?? "ai")})`
+                : stage === "ai_enrichment_agent"
+                  ? `${String(p.company ?? p.domain ?? "")} attempt #${String(p.attempt ?? 1)} (${String(p.angle ?? "")}) found=${String(p.found ?? 0)}`
+                  : JSON.stringify(p);
           pushLog(stage ? `${name}:${stage}` : name, detail, level);
-          refresh();
+          refreshRef.current();
         });
         if (cancelled) unlisten();
         else unlisteners.push(unlisten);
@@ -279,7 +306,7 @@ export default function App() {
       cancelled = true;
       for (const fn of unlisteners) fn();
     };
-  }, [pushLog, refresh]);
+  }, [pushLog]);
 
   const toggleGlobalPause = async () => {
     if (workers?.global_paused) {

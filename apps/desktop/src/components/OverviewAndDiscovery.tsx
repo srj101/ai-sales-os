@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { Activity, Pause, Play, RefreshCw, RotateCcw, Trash2, XCircle } from "lucide-react";
 import { api } from "../lib/api";
 import type {
@@ -221,6 +221,14 @@ export function DiscoveryView(props: {
 }) {
   const { runs, sources, intervalSecs, marketStatus, workers, jobs, liveLogs, onClearLogs, onLog, onRefresh, onNotify } = props;
   const [logFilter, setLogFilter] = useState<"all" | "ok" | "warn" | "error">("all");
+  const [autoScroll, setAutoScroll] = useState(true);
+  const logBoxRef = useRef<HTMLDivElement | null>(null);
+
+  useEffect(() => {
+    if (autoScroll && logBoxRef.current) {
+      logBoxRef.current.scrollTop = logBoxRef.current.scrollHeight;
+    }
+  }, [liveLogs, logFilter, autoScroll]);
   const [csvDraft, setCsvDraft] = useState(
     "name,website,description,industry,country,city,employee_range\nNorthstar Labs,https://northstar.example,B2B workflow automation,SaaS,US,Austin,25-80\n",
   );
@@ -505,12 +513,30 @@ export function DiscoveryView(props: {
                 {f === "ok" ? "accepted" : f === "warn" ? "filtered" : f}
               </button>
             ))}
+            <button
+              onClick={() => setAutoScroll((v) => !v)}
+              className={`ml-1 rounded px-1.5 py-0.5 uppercase ${
+                autoScroll ? "bg-emerald-500/20 text-emerald-300" : "text-slate-400 hover:text-white"
+              }`}
+              title="Toggle automatic scrolling to newest log line"
+            >
+              auto-scroll: {autoScroll ? "on" : "off"}
+            </button>
             <button onClick={onClearLogs} className="ml-1 rounded px-1.5 py-0.5 text-slate-400 hover:text-white">
               clear
             </button>
           </div>
         </div>
-        <div className="max-h-56 space-y-1 overflow-y-auto font-mono text-[11px]">
+        <div
+          ref={logBoxRef}
+          onScroll={(e) => {
+            const el = e.currentTarget;
+            const atBottom = el.scrollHeight - el.scrollTop - el.clientHeight < 28;
+            if (!atBottom && autoScroll) setAutoScroll(false);
+            if (atBottom && !autoScroll) setAutoScroll(true);
+          }}
+          className="max-h-60 space-y-1 overflow-y-auto scroll-smooth font-mono text-[11px]"
+        >
           {liveLogs
             .filter((e) => logFilter === "all" || e.level === logFilter)
             .map((entry, idx) => (
