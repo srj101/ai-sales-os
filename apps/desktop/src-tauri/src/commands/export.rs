@@ -1,6 +1,7 @@
 use crate::state::AppState;
 use application::{
     ContactExportResult, EspSyncConfig, EspSyncResult, PostgresSyncResult, PostgresSyncStatus,
+    WebsiteSyncStatus,
 };
 use tauri::State;
 
@@ -133,6 +134,26 @@ pub async fn restore_from_postgres_now(
     state
         .services
         .restore_from_postgres_now()
+        .await
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub async fn get_website_sync_status(
+    state: State<'_, AppState>,
+) -> Result<WebsiteSyncStatus, String> {
+    state
+        .services
+        .get_website_sync_status()
+        .await
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub async fn sync_website_meetings_now(state: State<'_, AppState>) -> Result<u64, String> {
+    state
+        .services
+        .sync_website_meetings_now()
         .await
         .map_err(|e| e.to_string())
 }

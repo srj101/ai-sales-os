@@ -163,6 +163,8 @@ pub fn run() {
             commands::export::save_postgres_sync_config,
             commands::export::sync_to_postgres_now,
             commands::export::restore_from_postgres_now,
+            commands::export::get_website_sync_status,
+            commands::export::sync_website_meetings_now,
         ])
         .build(tauri::generate_context!())
         .expect("error building AI Sales OS Tauri app");

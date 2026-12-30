@@ -44,6 +44,7 @@ import type {
   Suppression,
   SystemHealth,
   Task,
+  WebsiteSyncStatus,
   WorkerStatusSnapshot,
 } from "./types";
 
@@ -443,4 +444,13 @@ export const api = {
     }),
   syncToPostgresNow: () => invoke<PostgresSyncResult>("sync_to_postgres_now"),
   restoreFromPostgresNow: () => invoke<PostgresSyncResult>("restore_from_postgres_now"),
+  getWebsiteSyncStatus: () =>
+    call<WebsiteSyncStatus>("get_website_sync_status", undefined, {
+      configured: false,
+      site_url: "https://cogwright.online",
+      last_sync_at: null,
+      last_error: null,
+      synced_count: 0,
+    }),
+  syncWebsiteMeetingsNow: () => invoke<number>("sync_website_meetings_now"),
 };

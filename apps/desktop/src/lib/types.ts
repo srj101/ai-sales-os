@@ -271,6 +271,14 @@ export interface PostgresSyncResult {
   synced_at: string;
 }
 
+export interface WebsiteSyncStatus {
+  configured: boolean;
+  site_url: string;
+  last_sync_at: string | null;
+  last_error: string | null;
+  synced_count: number;
+}
+
 export interface EligibilityCheck {
   id: string;
   contact_id: string;

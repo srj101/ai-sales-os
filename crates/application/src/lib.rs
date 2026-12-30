@@ -4,6 +4,8 @@ mod export_sync;
 pub use export_sync::*;
 mod postgres_sync;
 pub use postgres_sync::*;
+mod website_sync;
+pub use website_sync::*;
 use analytics::AnalyticsService;
 use asset_manager::AssetManagerService;
 use async_trait::async_trait;
@@ -941,6 +943,7 @@ impl AppServices {
             let enrichment_running = Arc::new(AtomicBool::new(false));
             let triage_running = Arc::new(AtomicBool::new(false));
             let pg_sync_running = Arc::new(AtomicBool::new(false));
+            let web_sync_running = Arc::new(AtomicBool::new(false));
             loop {
                 let wait_secs = sched_interval.load(Ordering::SeqCst).max(30);
                 // 1) Daily automatic local SQLite backup while app is open (production only)
@@ -1067,6 +1070,23 @@ impl AppServices {
                             )
                             .await;
                             t_flag.store(false, Ordering::SeqCst);
+                        });
+                    }
+                    // 8) Periodic Cogwright website booking sync (non-blocking, every cycle)
+                    if web_sync_running
+                        .compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst)
+                        .is_ok()
+                    {
+                        let w_db = sched_db.clone();
+                        let w_secrets = sched_secrets.clone();
+                        let w_flag = web_sync_running.clone();
+                        tokio::spawn(async move {
+                            let _ = tokio::time::timeout(
+                                Duration::from_secs(30),
+                                website_sync::run_website_meeting_sync(&w_db, &w_secrets),
+                            )
+                            .await;
+                            w_flag.store(false, Ordering::SeqCst);
                         });
                     }
                     // 7) Periodic Cloud Postgres mirror sync every 15 minutes (non-blocking, batched, 180s timeout!)

@@ -1,7 +1,7 @@
 import { useEffect, useState } from "react";
 import { Calendar, CheckCircle2, Copy, ExternalLink, Plus, Trash2, Video } from "lucide-react";
 import { api } from "../lib/api";
-import type { Contact, Deal, Meeting } from "../lib/types";
+import type { Contact, Deal, Meeting, WebsiteSyncStatus } from "../lib/types";
 
 export function MeetingsView(props: {
   meetings: Meeting[];
@@ -23,8 +23,15 @@ export function MeetingsView(props: {
   const [notes, setNotes] = useState("");
   const [statusFilter, setStatusFilter] = useState<"all" | "scheduled" | "completed" | "cancelled">("all");
   const [bookingLink, setBookingLink] = useState("");
+  const [webSync, setWebSync] = useState<WebsiteSyncStatus | null>(null);
+  const [syncBusy, setSyncBusy] = useState(false);
+
+  const refreshWebSync = () => {
+    api.getWebsiteSyncStatus().then(setWebSync).catch(() => {});
+  };
 
   useEffect(() => {
+    refreshWebSync();
     api
       .getBookingLink()
       .then((link) => {
@@ -81,6 +88,65 @@ export function MeetingsView(props: {
 
   return (
     <div className="max-w-4xl space-y-4 text-xs">
+      {/* Automatic Cogwright Website Call Booking Sync */}
+      <div className="rounded-lg border border-hairline bg-surface p-4">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div>
+            <div className="flex items-center gap-2">
+              <h3 className="text-sm font-semibold">Cogwright Website Bookings Sync</h3>
+              <span
+                className={`rounded-full px-2 py-0.5 font-mono text-[10px] font-semibold ${
+                  webSync?.configured
+                    ? "bg-emerald-50 text-emerald-800"
+                    : "bg-canvas text-muted"
+                }`}
+              >
+                {webSync?.configured ? "● auto-sync active" : "token not set"}
+              </span>
+            </div>
+            <p className="mt-0.5 text-muted">
+              Automatically pulls calls booked on{" "}
+              <button
+                onClick={() => api.openExternalUrl("https://cogwright.online/contact/")}
+                className="font-mono text-accent hover:underline"
+              >
+                cogwright.online/contact/
+              </button>{" "}
+              with 1-click Google Calendar &amp; Meet links (synced every cycle while app is open).
+            </p>
+          </div>
+          <div className="flex items-center gap-2">
+            <button
+              disabled={syncBusy || !webSync?.configured}
+              onClick={async () => {
+                setSyncBusy(true);
+                try {
+                  const n = await api.syncWebsiteMeetingsNow();
+                  refreshWebSync();
+                  await onRefresh();
+                  onNotify(`Synced website bookings (${n} new).`);
+                } catch (err) {
+                  refreshWebSync();
+                  onNotify(`Website sync failed: ${String(err)}`);
+                } finally {
+                  setSyncBusy(false);
+                }
+              }}
+              className="rounded bg-accent px-3 py-1.5 font-medium text-white hover:bg-blue-800 disabled:opacity-40"
+            >
+              {syncBusy ? "Syncing..." : "Sync bookings now"}
+            </button>
+          </div>
+        </div>
+        {webSync && (
+          <div className="mt-2 flex flex-wrap gap-4 font-mono text-[10px] text-muted">
+            <span>Website bookings: {webSync.synced_count}</span>
+            <span>Last sync: {webSync.last_sync_at ?? "pending"}</span>
+            {webSync.last_error && <span className="text-red-700">Error: {webSync.last_error}</span>}
+          </div>
+        )}
+      </div>
+
       {/* Default Booking Link (Cal.com / Calendly / Google Calendar Appointment) */}
       <div className="rounded-lg border border-hairline bg-surface p-4">
         <div className="flex flex-wrap items-center justify-between gap-2">
