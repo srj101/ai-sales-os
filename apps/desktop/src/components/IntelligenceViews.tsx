@@ -372,6 +372,8 @@ export function ContactsView(props: {
   const [lastCheck, setLastCheck] = useState<EligibilityCheck | null>(null);
   const [curated, setCurated] = useState<CuratedLead[]>([]);
   const [viewMode, setViewMode] = useState<"green" | "yellow" | "linkedin" | "red" | "all">("green");
+  const [page, setPage] = useState(0);
+  const PAGE_SIZE = 50;
   const [basisTarget, setBasisTarget] = useState<CuratedLead | null>(null);
   const [basisType, setBasisType] = useState("legitimate_interest_b2b");
   const [basisEvidence, setBasisEvidence] = useState("Documented B2B permission / opt-out included");
@@ -396,7 +398,11 @@ export function ContactsView(props: {
 
   useEffect(() => {
     reloadCurated();
-  }, [contacts, suppressions]);
+  }, [contacts.length, suppressions.length]);
+
+  useEffect(() => {
+    setPage(0);
+  }, [viewMode]);
 
   useEffect(() => {
     if (!syncOpen) return;
@@ -481,6 +487,9 @@ export function ContactsView(props: {
   const filteredCurated = curated.filter((l) =>
     viewMode === "all" ? true : l.signal === viewMode,
   );
+  const totalPages = Math.max(1, Math.ceil(filteredCurated.length / PAGE_SIZE));
+  const safePage = Math.min(page, totalPages - 1);
+  const pagedCurated = filteredCurated.slice(safePage * PAGE_SIZE, (safePage + 1) * PAGE_SIZE);
 
   const handleSaveBasis = async () => {
     if (!basisTarget?.email || !basisEvidence.trim()) return;
@@ -938,7 +947,7 @@ export function ContactsView(props: {
                   </td>
                 </tr>
               ) : (
-                filteredCurated.map((l) => (
+                pagedCurated.map((l) => (
                   <tr key={l.contact_id} className="hover:bg-canvas">
                     <td className="px-3 py-2">
                       <span
@@ -1061,6 +1070,32 @@ export function ContactsView(props: {
             </tbody>
           </table>
         </div>
+        {filteredCurated.length > PAGE_SIZE && (
+          <div className="mt-2 flex items-center justify-between text-[11px] text-muted">
+            <span className="font-mono">
+              Showing {safePage * PAGE_SIZE + 1}–{Math.min((safePage + 1) * PAGE_SIZE, filteredCurated.length)} of {filteredCurated.length}
+            </span>
+            <div className="flex items-center gap-1.5">
+              <button
+                type="button"
+                disabled={safePage === 0}
+                onClick={() => setPage((p) => Math.max(0, p - 1))}
+                className="rounded border border-hairline bg-canvas px-2.5 py-1 hover:border-accent disabled:opacity-40"
+              >
+                Prev
+              </button>
+              <span className="font-mono">Page {safePage + 1} / {totalPages}</span>
+              <button
+                type="button"
+                disabled={safePage + 1 >= totalPages}
+                onClick={() => setPage((p) => Math.min(totalPages - 1, p + 1))}
+                className="rounded border border-hairline bg-canvas px-2.5 py-1 hover:border-accent disabled:opacity-40"
+              >
+                Next
+              </button>
+            </div>
+          </div>
+        )}
       </div>
 
       <details className="rounded-lg border border-hairline bg-surface">

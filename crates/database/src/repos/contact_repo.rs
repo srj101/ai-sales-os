@@ -414,7 +414,23 @@ impl ContactRepo {
     /// Returns a curated, background-verified & compliance-evaluated lead list with green/yellow/red signals.
     pub async fn list_curated_leads(&self, limit: i64) -> DomainResult<Vec<CuratedLead>> {
         let rows = sqlx::query(
-            "SELECT
+            "WITH ranked_ev AS (
+                SELECT contact_id, details_json,
+                       ROW_NUMBER() OVER (PARTITION BY contact_id ORDER BY checked_at DESC) AS rn
+                FROM email_verifications
+            ),
+            ranked_ec AS (
+                SELECT contact_id, result, jurisdiction, legal_basis, reason,
+                       ROW_NUMBER() OVER (PARTITION BY contact_id ORDER BY checked_at DESC) AS rn
+                FROM eligibility_checks
+            ),
+            ranked_al AS (
+                SELECT entity_id, json_extract(details_json, '$.verdict') AS verdict,
+                       ROW_NUMBER() OVER (PARTITION BY entity_id ORDER BY created_at DESC) AS rn
+                FROM audit_logs
+                WHERE action = 'ai_review_triage'
+            )
+            SELECT
                 ct.id AS contact_id,
                 ct.company_id AS company_id,
                 co.name AS company_name,
@@ -435,42 +451,21 @@ impl ContactRepo {
                 COALESCE(ct.phone, co.phone) AS phone,
                 ct.linkedin_url AS linkedin_url,
                 COALESCE(ct.email_status, 'unverified') AS email_status,
-                (
-                    SELECT ev.details_json FROM email_verifications ev
-                    WHERE ev.contact_id = ct.id
-                    ORDER BY ev.checked_at DESC LIMIT 1
-                ) AS v_details_json,
-                (
-                    SELECT json_extract(al.details_json, '$.verdict') FROM audit_logs al
-                    WHERE al.action = 'ai_review_triage' AND al.entity_id = ct.id
-                    ORDER BY al.created_at DESC LIMIT 1
-                ) AS ai_triage_verdict,
-                (
-                    SELECT ec.result FROM eligibility_checks ec
-                    WHERE ec.contact_id = ct.id
-                    ORDER BY ec.checked_at DESC LIMIT 1
-                ) AS eligibility_result,
-                (
-                    SELECT ec.jurisdiction FROM eligibility_checks ec
-                    WHERE ec.contact_id = ct.id
-                    ORDER BY ec.checked_at DESC LIMIT 1
-                ) AS jurisdiction,
-                (
-                    SELECT ec.legal_basis FROM eligibility_checks ec
-                    WHERE ec.contact_id = ct.id
-                    ORDER BY ec.checked_at DESC LIMIT 1
-                ) AS legal_basis,
-                (
-                    SELECT ec.reason FROM eligibility_checks ec
-                    WHERE ec.contact_id = ct.id
-                    ORDER BY ec.checked_at DESC LIMIT 1
-                ) AS eligibility_reason,
+                ev.details_json AS v_details_json,
+                al.verdict AS ai_triage_verdict,
+                ec.result AS eligibility_result,
+                ec.jurisdiction AS jurisdiction,
+                ec.legal_basis AS legal_basis,
+                ec.reason AS eligibility_reason,
                 EXISTS (
                     SELECT 1 FROM suppressions s
                     WHERE s.email_normalized = LOWER(TRIM(COALESCE(ct.email, '')))
                 ) AS is_suppressed
              FROM contacts ct
              JOIN companies co ON co.id = ct.company_id
+             LEFT JOIN ranked_ev ev ON ev.contact_id = ct.id AND ev.rn = 1
+             LEFT JOIN ranked_ec ec ON ec.contact_id = ct.id AND ec.rn = 1
+             LEFT JOIN ranked_al al ON al.entity_id = ct.id AND al.rn = 1
              WHERE (ct.email IS NOT NULL AND TRIM(ct.email) != '')
                 OR (ct.linkedin_url IS NOT NULL AND TRIM(ct.linkedin_url) != '')
              ORDER BY
