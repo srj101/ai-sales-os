@@ -566,7 +566,11 @@ export default function App() {
             <AssetsView assets={assets} onRefresh={refresh} onNotify={setNotice} />
           )}
           {active === "analytics" && (
-            <AnalyticsView campaignMetrics={campaignMetrics} pipelineMetrics={pipelineMetrics} />
+            <AnalyticsView
+              campaignMetrics={campaignMetrics}
+              pipelineMetrics={pipelineMetrics}
+              onNotify={setNotice}
+            />
           )}
           {active === "settings" && (
             <SettingsView

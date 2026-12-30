@@ -1,7 +1,7 @@
 use crate::state::AppState;
 use application::{
-    ContactExportResult, EspSyncConfig, EspSyncResult, PostgresSyncResult, PostgresSyncStatus,
-    WebsiteSyncStatus,
+    ClientEngagementRow, ContactExportResult, EngagementOverview, EspSyncConfig, EspSyncResult,
+    PostgresSyncResult, PostgresSyncStatus, SendPulseEventsSyncResult, WebsiteSyncStatus,
 };
 use tauri::State;
 
@@ -154,6 +154,41 @@ pub async fn sync_website_meetings_now(state: State<'_, AppState>) -> Result<u64
     state
         .services
         .sync_website_meetings_now()
+        .await
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub async fn sync_sendpulse_events_now(
+    state: State<'_, AppState>,
+) -> Result<SendPulseEventsSyncResult, String> {
+    state
+        .services
+        .sync_sendpulse_events_now()
+        .await
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub async fn get_engagement_overview(
+    state: State<'_, AppState>,
+) -> Result<EngagementOverview, String> {
+    state
+        .services
+        .get_engagement_overview()
+        .await
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub async fn list_client_engagement(
+    state_filter: String,
+    limit: Option<usize>,
+    state: State<'_, AppState>,
+) -> Result<Vec<ClientEngagementRow>, String> {
+    state
+        .services
+        .list_client_engagement(&state_filter, limit.unwrap_or(200))
         .await
         .map_err(|e| e.to_string())
 }

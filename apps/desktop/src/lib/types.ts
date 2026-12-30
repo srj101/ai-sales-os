@@ -279,6 +279,64 @@ export interface WebsiteSyncStatus {
   synced_count: number;
 }
 
+export interface SendPulseEventsSyncResult {
+  fetched: number;
+  inserted: number;
+  auto_suppressed: number;
+  last_remote_id: number;
+  synced_at: string;
+}
+
+export interface EngagementOverview {
+  sync_configured: boolean;
+  webhook_endpoint: string;
+  last_sync_at: string | null;
+  last_error: string | null;
+  total_events: number;
+  total_clients_tracked: number;
+  sent: number;
+  delivered: number;
+  opened: number;
+  clicked: number;
+  replied: number;
+  bounced: number;
+  soft_bounced: number;
+  unsubscribed: number;
+  complaints: number;
+  interested_count: number;
+  engaged_count: number;
+  ignoring_count: number;
+  dnd_count: number;
+  suppressed_count: number;
+  open_rate_pct: number;
+  click_rate_pct: number;
+  reply_rate_pct: number;
+  bounce_rate_pct: number;
+}
+
+export interface ClientEngagementRow {
+  contact_id: string;
+  full_name: string;
+  job_title: string | null;
+  email: string | null;
+  company_name: string;
+  country: string | null;
+  state: string;
+  sent_count: number;
+  open_count: number;
+  click_count: number;
+  reply_count: number;
+  bounce_count: number;
+  soft_bounce_count: number;
+  last_contacted_at: string | null;
+  last_event_type: string | null;
+  last_event_at: string | null;
+  what_they_want: string | null;
+  budget: string | null;
+  do_not_disturb: boolean;
+  dnd_reason: string | null;
+}
+
 export interface EligibilityCheck {
   id: string;
   contact_id: string;

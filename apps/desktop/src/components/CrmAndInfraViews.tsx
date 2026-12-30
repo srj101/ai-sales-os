@@ -1,16 +1,18 @@
-import { useEffect, useState } from "react";
-import { CheckSquare, Database, Globe, KeyRound, Plus, Trash2 } from "lucide-react";
+import { useCallback, useEffect, useState } from "react";
+import { CheckSquare, Database, Globe, KeyRound, Plus, RefreshCw, ShieldAlert, Trash2 } from "lucide-react";
 import { api } from "../lib/api";
 import type {
   AiProviderConfig,
   Asset,
   CampaignMetric,
+  ClientEngagementRow,
   Company,
   Deal,
   DiscoverySource,
   DnsCheck,
   DomainRecord,
   EmailAccount,
+  EngagementOverview,
   OllamaStatus,
   PipelineMetric,
   PkceChallenge,
@@ -571,54 +573,290 @@ export function AssetsView(props: {
   );
 }
 
+const ENGAGEMENT_FILTERS = [
+  { key: "active", label: "Active Outreach" },
+  { key: "interested", label: "Booked / Interested" },
+  { key: "replied", label: "Replied" },
+  { key: "engaged", label: "Engaged (Opens/Clicks)" },
+  { key: "ignoring", label: "Ignoring / No Reply" },
+  { key: "dnd", label: "Do Not Disturb" },
+  { key: "suppressed", label: "Unsubscribed / Bounced" },
+  { key: "all", label: "All Contacts" },
+];
+
+function stateBadgeClass(state: string): string {
+  switch (state) {
+    case "BOOKED / INTERESTED":
+      return "bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 border-emerald-500/30";
+    case "REPLIED":
+      return "bg-sky-500/15 text-sky-700 dark:text-sky-300 border-sky-500/30";
+    case "ENGAGED":
+      return "bg-indigo-500/15 text-indigo-700 dark:text-indigo-300 border-indigo-500/30";
+    case "CONTACTED — NO REPLY":
+      return "bg-amber-500/15 text-amber-700 dark:text-amber-300 border-amber-500/30";
+    case "UNSUBSCRIBED / BOUNCED":
+      return "bg-rose-500/15 text-rose-700 dark:text-rose-300 border-rose-500/30";
+    default:
+      return "bg-canvas text-muted border-hairline";
+  }
+}
+
 export function AnalyticsView(props: {
   campaignMetrics: CampaignMetric[];
   pipelineMetrics: PipelineMetric[];
+  onNotify?: (msg: string) => void;
 }) {
-  const { campaignMetrics, pipelineMetrics } = props;
+  const { campaignMetrics, pipelineMetrics, onNotify } = props;
+  const [overview, setOverview] = useState<EngagementOverview | null>(null);
+  const [rows, setRows] = useState<ClientEngagementRow[]>([]);
+  const [filter, setFilter] = useState<string>("active");
+  const [search, setSearch] = useState("");
+  const [syncing, setSyncing] = useState(false);
+
+  const loadEngagement = useCallback(async (activeFilter: string) => {
+    try {
+      const [ov, list] = await Promise.all([
+        api.getEngagementOverview(),
+        api.listClientEngagement(activeFilter, 250),
+      ]);
+      setOverview(ov);
+      setRows(list);
+    } catch {
+      // Ignore outside Tauri
+    }
+  }, []);
+
+  useEffect(() => {
+    void loadEngagement(filter);
+  }, [filter, loadEngagement]);
+
+  const handleSync = async () => {
+    setSyncing(true);
+    try {
+      const res = await api.syncSendpulseEventsNow();
+      await loadEngagement(filter);
+      onNotify?.(
+        `SendPulse events synced: ${res.inserted} new (${res.auto_suppressed} auto-suppressed).`,
+      );
+    } catch (err) {
+      onNotify?.(`SendPulse event sync error: ${String(err)}`);
+    } finally {
+      setSyncing(false);
+    }
+  };
+
+  const q = search.trim().toLowerCase();
+  const visibleRows = q
+    ? rows.filter(
+        (r) =>
+          r.full_name.toLowerCase().includes(q) ||
+          r.company_name.toLowerCase().includes(q) ||
+          (r.email ?? "").toLowerCase().includes(q) ||
+          (r.what_they_want ?? "").toLowerCase().includes(q),
+      )
+    : rows;
+
   return (
-    <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
+    <div className="space-y-4">
       <div className="rounded-lg border border-hairline bg-surface p-4 text-xs">
-        <h3 className="mb-2 font-semibold">Campaign performance</h3>
-        <table className="w-full text-left font-mono text-[11px]">
-          <thead className="border-b border-hairline text-muted">
-            <tr>
-              <th className="py-1.5">Campaign</th>
-              <th className="py-1.5">Targets</th>
-              <th className="py-1.5">Sent</th>
-              <th className="py-1.5">Replies</th>
-              <th className="py-1.5">Bounces</th>
-            </tr>
-          </thead>
-          <tbody className="divide-y divide-hairline">
-            {campaignMetrics.map((m) => (
-              <tr key={m.campaign_id}>
-                <td className="py-1.5 font-sans font-medium">{m.name}</td>
-                <td className="py-1.5">{m.targets_count}</td>
-                <td className="py-1.5">{m.sent_count}</td>
-                <td className="py-1.5">{m.reply_count}</td>
-                <td className="py-1.5">{m.bounced_count}</td>
-              </tr>
+        <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
+          <div>
+            <h3 className="font-semibold">Client Engagement & SendPulse Deliverability</h3>
+            <p className="text-[11px] text-muted">
+              24/7 webhook:{" "}
+              <span className="font-mono">{overview?.webhook_endpoint ?? "https://cogwright.online/api/sendpulse-webhook"}</span>
+              {overview?.last_sync_at ? ` · Last synced ${overview.last_sync_at.slice(0, 19).replace("T", " ")}` : ""}
+              {overview?.last_error ? ` · Error: ${overview.last_error}` : ""}
+            </p>
+          </div>
+          <button
+            type="button"
+            onClick={handleSync}
+            disabled={syncing}
+            className="inline-flex items-center gap-1.5 rounded border border-hairline bg-canvas px-3 py-1.5 text-[11px] font-medium hover:bg-surface disabled:opacity-50"
+          >
+            <RefreshCw className={`h-3.5 w-3.5 ${syncing ? "animate-spin" : ""}`} />
+            {syncing ? "Syncing..." : "Sync SendPulse events"}
+          </button>
+        </div>
+
+        <div className="mb-3 grid grid-cols-2 gap-2 sm:grid-cols-4 lg:grid-cols-8 font-mono text-[11px]">
+          <div className="rounded border border-hairline bg-canvas px-2.5 py-2">
+            <div className="text-[10px] text-muted font-sans">Sent</div>
+            <div className="text-sm font-semibold">{overview?.sent ?? 0}</div>
+          </div>
+          <div className="rounded border border-hairline bg-canvas px-2.5 py-2">
+            <div className="text-[10px] text-muted font-sans">Open Rate</div>
+            <div className="text-sm font-semibold">{overview?.open_rate_pct ?? 0}%</div>
+            <div className="text-[10px] text-muted">{overview?.opened ?? 0} opens</div>
+          </div>
+          <div className="rounded border border-hairline bg-canvas px-2.5 py-2">
+            <div className="text-[10px] text-muted font-sans">Click Rate</div>
+            <div className="text-sm font-semibold">{overview?.click_rate_pct ?? 0}%</div>
+            <div className="text-[10px] text-muted">{overview?.clicked ?? 0} clicks</div>
+          </div>
+          <div className="rounded border border-hairline bg-canvas px-2.5 py-2">
+            <div className="text-[10px] text-muted font-sans">Reply Rate</div>
+            <div className="text-sm font-semibold">{overview?.reply_rate_pct ?? 0}%</div>
+            <div className="text-[10px] text-muted">{overview?.replied ?? 0} replies</div>
+          </div>
+          <div className="rounded border border-hairline bg-canvas px-2.5 py-2">
+            <div className="text-[10px] text-muted font-sans">Bounce Rate</div>
+            <div className="text-sm font-semibold">{overview?.bounce_rate_pct ?? 0}%</div>
+            <div className="text-[10px] text-muted">{overview?.bounced ?? 0} hard</div>
+          </div>
+          <div className="rounded border border-hairline bg-canvas px-2.5 py-2">
+            <div className="text-[10px] text-muted font-sans">Interested</div>
+            <div className="text-sm font-semibold text-emerald-600">{overview?.interested_count ?? 0}</div>
+          </div>
+          <div className="rounded border border-hairline bg-canvas px-2.5 py-2">
+            <div className="text-[10px] text-muted font-sans">Ignoring</div>
+            <div className="text-sm font-semibold text-amber-600">{overview?.ignoring_count ?? 0}</div>
+          </div>
+          <div className="rounded border border-hairline bg-canvas px-2.5 py-2">
+            <div className="text-[10px] text-muted font-sans">Don&apos;t Disturb</div>
+            <div className="text-sm font-semibold text-rose-600">{overview?.dnd_count ?? 0}</div>
+            <div className="text-[10px] text-muted">{overview?.suppressed_count ?? 0} unsub/bnc</div>
+          </div>
+        </div>
+
+        <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
+          <div className="flex flex-wrap gap-1.5">
+            {ENGAGEMENT_FILTERS.map((f) => (
+              <button
+                key={f.key}
+                type="button"
+                onClick={() => setFilter(f.key)}
+                className={`rounded-full border px-2.5 py-1 text-[11px] font-medium transition ${
+                  filter === f.key
+                    ? "border-primary bg-primary/10 text-primary"
+                    : "border-hairline bg-canvas text-muted hover:text-ink"
+                }`}
+              >
+                {f.label}
+              </button>
             ))}
-            {campaignMetrics.length === 0 && (
+          </div>
+          <input
+            type="text"
+            value={search}
+            onChange={(e) => setSearch(e.target.value)}
+            placeholder="Filter client, company, need..."
+            className="w-56 rounded border border-hairline bg-canvas px-2.5 py-1 text-[11px] outline-none focus:border-primary"
+          />
+        </div>
+
+        <div className="overflow-x-auto">
+          <table className="w-full text-left text-[11px]">
+            <thead className="border-b border-hairline text-muted">
               <tr>
-                <td colSpan={5} className="py-4 text-muted">No campaign data yet.</td>
+                <th className="py-1.5 pr-2">Client / Company</th>
+                <th className="py-1.5 pr-2">State</th>
+                <th className="py-1.5 pr-2 font-mono">S / O / C / R</th>
+                <th className="py-1.5 pr-2">What they want</th>
+                <th className="py-1.5 pr-2">Budget</th>
+                <th className="py-1.5 pr-2">Frequency Guard</th>
+                <th className="py-1.5">Last Event</th>
               </tr>
-            )}
-          </tbody>
-        </table>
+            </thead>
+            <tbody className="divide-y divide-hairline">
+              {visibleRows.map((r) => (
+                <tr key={r.contact_id} className="align-top">
+                  <td className="py-2 pr-2">
+                    <div className="font-medium">{r.full_name}</div>
+                    <div className="text-[10px] text-muted">
+                      {r.company_name}
+                      {r.job_title ? ` · ${r.job_title}` : ""}
+                      {r.email ? ` · ${r.email}` : ""}
+                    </div>
+                  </td>
+                  <td className="py-2 pr-2">
+                    <span className={`inline-block rounded border px-1.5 py-0.5 text-[10px] font-medium ${stateBadgeClass(r.state)}`}>
+                      {r.state}
+                    </span>
+                  </td>
+                  <td className="py-2 pr-2 font-mono whitespace-nowrap">
+                    {r.sent_count} / {r.open_count} / {r.click_count} / {r.reply_count}
+                  </td>
+                  <td className="py-2 pr-2 max-w-[220px] truncate" title={r.what_they_want ?? ""}>
+                    {r.what_they_want ?? <span className="text-muted">—</span>}
+                  </td>
+                  <td className="py-2 pr-2 whitespace-nowrap font-mono">
+                    {r.budget ?? <span className="text-muted">—</span>}
+                  </td>
+                  <td className="py-2 pr-2">
+                    {r.do_not_disturb ? (
+                      <span className="inline-flex items-center gap-1 rounded border border-rose-500/30 bg-rose-500/10 px-1.5 py-0.5 text-[10px] text-rose-700 dark:text-rose-300">
+                        <ShieldAlert className="h-3 w-3" />
+                        {r.dnd_reason ?? "Do Not Disturb"}
+                      </span>
+                    ) : (
+                      <span className="text-[10px] text-muted">Clear</span>
+                    )}
+                  </td>
+                  <td className="py-2 font-mono text-[10px] text-muted whitespace-nowrap">
+                    {r.last_event_type ? `${r.last_event_type}` : "—"}
+                    {r.last_event_at ? ` · ${r.last_event_at.slice(0, 10)}` : ""}
+                  </td>
+                </tr>
+              ))}
+              {visibleRows.length === 0 && (
+                <tr>
+                  <td colSpan={7} className="py-6 text-center text-muted">
+                    {filter === "active"
+                      ? "No tracked outreach events yet. Click 'Sync SendPulse events' or switch to 'All Contacts' to inspect opportunities & budgets."
+                      : "No contacts match this filter."}
+                  </td>
+                </tr>
+              )}
+            </tbody>
+          </table>
+        </div>
       </div>
 
-      <div className="rounded-lg border border-hairline bg-surface p-4 text-xs">
-        <h3 className="mb-2 font-semibold">Pipeline breakdown</h3>
-        <div className="space-y-2 font-mono text-[11px]">
-          {pipelineMetrics.map((p) => (
-            <div key={p.stage} className="flex justify-between rounded border border-hairline bg-canvas px-3 py-2">
-              <span>{p.stage} ({p.deal_count})</span>
-              <strong>${p.total_value_usd.toLocaleString()}</strong>
-            </div>
-          ))}
-          {pipelineMetrics.length === 0 && <p className="text-muted">No deals in pipeline yet.</p>}
+      <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
+        <div className="rounded-lg border border-hairline bg-surface p-4 text-xs">
+          <h3 className="mb-2 font-semibold">Campaign performance</h3>
+          <table className="w-full text-left font-mono text-[11px]">
+            <thead className="border-b border-hairline text-muted">
+              <tr>
+                <th className="py-1.5">Campaign</th>
+                <th className="py-1.5">Targets</th>
+                <th className="py-1.5">Sent</th>
+                <th className="py-1.5">Replies</th>
+                <th className="py-1.5">Bounces</th>
+              </tr>
+            </thead>
+            <tbody className="divide-y divide-hairline">
+              {campaignMetrics.map((m) => (
+                <tr key={m.campaign_id}>
+                  <td className="py-1.5 font-sans font-medium">{m.name}</td>
+                  <td className="py-1.5">{m.targets_count}</td>
+                  <td className="py-1.5">{m.sent_count}</td>
+                  <td className="py-1.5">{m.reply_count}</td>
+                  <td className="py-1.5">{m.bounced_count}</td>
+                </tr>
+              ))}
+              {campaignMetrics.length === 0 && (
+                <tr>
+                  <td colSpan={5} className="py-4 text-muted">No campaign data yet.</td>
+                </tr>
+              )}
+            </tbody>
+          </table>
+        </div>
+
+        <div className="rounded-lg border border-hairline bg-surface p-4 text-xs">
+          <h3 className="mb-2 font-semibold">Pipeline breakdown</h3>
+          <div className="space-y-2 font-mono text-[11px]">
+            {pipelineMetrics.map((p) => (
+              <div key={p.stage} className="flex justify-between rounded border border-hairline bg-canvas px-3 py-2">
+                <span>{p.stage} ({p.deal_count})</span>
+                <strong>${p.total_value_usd.toLocaleString()}</strong>
+              </div>
+            ))}
+            {pipelineMetrics.length === 0 && <p className="text-muted">No deals in pipeline yet.</p>}
+          </div>
         </div>
       </div>
     </div>

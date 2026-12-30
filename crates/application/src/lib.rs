@@ -1072,7 +1072,7 @@ impl AppServices {
                             t_flag.store(false, Ordering::SeqCst);
                         });
                     }
-                    // 8) Periodic Cogwright website booking sync (non-blocking, every cycle)
+                    // 8) Periodic Cogwright website booking & SendPulse webhook event sync (non-blocking, every cycle)
                     if web_sync_running
                         .compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst)
                         .is_ok()
@@ -1084,6 +1084,11 @@ impl AppServices {
                             let _ = tokio::time::timeout(
                                 Duration::from_secs(30),
                                 website_sync::run_website_meeting_sync(&w_db, &w_secrets),
+                            )
+                            .await;
+                            let _ = tokio::time::timeout(
+                                Duration::from_secs(30),
+                                website_sync::run_sendpulse_events_sync(&w_db, &w_secrets),
                             )
                             .await;
                             w_flag.store(false, Ordering::SeqCst);

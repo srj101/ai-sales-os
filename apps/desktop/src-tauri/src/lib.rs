@@ -165,6 +165,9 @@ pub fn run() {
             commands::export::restore_from_postgres_now,
             commands::export::get_website_sync_status,
             commands::export::sync_website_meetings_now,
+            commands::export::sync_sendpulse_events_now,
+            commands::export::get_engagement_overview,
+            commands::export::list_client_engagement,
         ])
         .build(tauri::generate_context!())
         .expect("error building AI Sales OS Tauri app");
