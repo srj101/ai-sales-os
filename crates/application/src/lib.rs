@@ -925,7 +925,9 @@ impl AppServices {
         let sched_run_backup = allow_ollama_autostart; // production only
         tokio::spawn(async move {
             let mut last_inbox_bucket: u64 = 0;
-        let mut last_pg_sync_bucket: u64 = 0;
+            let mut last_pg_sync_bucket: u64 = 0;
+            let enrichment_running = Arc::new(AtomicBool::new(false));
+            let pg_sync_running = Arc::new(AtomicBool::new(false));
             loop {
                 let wait_secs = sched_interval.load(Ordering::SeqCst).max(30);
                 // 1) Daily automatic local SQLite backup while app is open (production only)
@@ -1017,21 +1019,44 @@ impl AppServices {
                             }
                         }
                     }
-                    // 5) Periodic Background AI Enrichment Agent (LinkedIn-only, Review & Blocked/bounced leads):
-                    //    Multi-angle permitted web search + SSRF-safe page crawl + evidence-grounded LLM analyst
-                    //    with strict verbatim verification & 3-attempt spaced retry backoff.
-                    enrichment_agent::run_enrichment_agent_cycle(
-                        &sched_db,
-                        &sched_secrets,
-                        &sched_sup,
-                        &sched_bus,
-                    )
-                    .await;
-                    // 7) Periodic Cloud Postgres mirror sync every 15 minutes (keeps durable off-machine backup)
+                    // 5) Periodic Background AI Enrichment Agent (non-blocking spawned task so discovery never stalls!)
+                    if enrichment_running
+                        .compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst)
+                        .is_ok()
+                    {
+                        let e_db = sched_db.clone();
+                        let e_secrets = sched_secrets.clone();
+                        let e_sup = sched_sup.clone();
+                        let e_bus = sched_bus.clone();
+                        let e_flag = enrichment_running.clone();
+                        tokio::spawn(async move {
+                            let _ = tokio::time::timeout(
+                                Duration::from_secs(120),
+                                enrichment_agent::run_enrichment_agent_cycle(&e_db, &e_secrets, &e_sup, &e_bus),
+                            )
+                            .await;
+                            e_flag.store(false, Ordering::SeqCst);
+                        });
+                    }
+                    // 7) Periodic Cloud Postgres mirror sync every 15 minutes (non-blocking, batched, 180s timeout!)
                     let pg_bucket = chrono::Utc::now().timestamp().max(0) as u64 / 900;
-                    if pg_bucket > last_pg_sync_bucket {
+                    if pg_bucket > last_pg_sync_bucket
+                        && pg_sync_running
+                            .compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst)
+                            .is_ok()
+                    {
                         last_pg_sync_bucket = pg_bucket;
-                        postgres_sync::maybe_run_periodic_postgres_sync(&sched_db, &sched_secrets).await;
+                        let p_db = sched_db.clone();
+                        let p_secrets = sched_secrets.clone();
+                        let p_flag = pg_sync_running.clone();
+                        tokio::spawn(async move {
+                            let _ = tokio::time::timeout(
+                                Duration::from_secs(180),
+                                postgres_sync::maybe_run_periodic_postgres_sync(&p_db, &p_secrets),
+                            )
+                            .await;
+                            p_flag.store(false, Ordering::SeqCst);
+                        });
                     }
                     // 6) Periodic background IMAP inbox sync every 5 minutes (so replies auto-stop sequences!)
                     let inbox_bucket = chrono::Utc::now().timestamp().max(0) as u64 / 300;
