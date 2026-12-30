@@ -337,6 +337,59 @@ export interface ClientEngagementRow {
   dnd_reason: string | null;
 }
 
+export interface OutreachAutopilotConfig {
+  enabled: boolean;
+  warmup_start_date: string | null;
+  week1_daily_cap: number;
+  ramp_weekly_step: number;
+  max_daily_cap: number;
+  monthly_provider_cap: number;
+  min_spacing_minutes: number;
+  one_per_company: boolean;
+  send_window_start_utc: number;
+  send_window_end_utc: number;
+  auto_reply_mode: string;
+}
+
+export interface AutopilotCandidate {
+  contact_id: string;
+  company_id: string;
+  full_name: string;
+  job_title: string | null;
+  email: string;
+  company_name: string;
+  country: string | null;
+  opp_title: string;
+  opp_status: string;
+  relevance_score: number;
+}
+
+export interface AutopilotStatus {
+  config: OutreachAutopilotConfig;
+  sender_email: string | null;
+  reply_inbox_connected: boolean;
+  warmup_week: number;
+  effective_daily_cap: number;
+  sent_today: number;
+  sent_this_month: number;
+  remaining_today: number;
+  eligible_pool_count: number;
+  last_send_at: string | null;
+  last_cycle_at: string | null;
+  last_note: string | null;
+  replies_drafted: number;
+  in_send_window: boolean;
+}
+
+export interface AutopilotCycleResult {
+  action: string;
+  sent_to: string | null;
+  subject: string | null;
+  replies_drafted: number;
+  auto_suppressed: number;
+  note: string;
+}
+
 export interface EligibilityCheck {
   id: string;
   contact_id: string;

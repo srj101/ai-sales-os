@@ -4,6 +4,8 @@ import { api } from "../lib/api";
 import type {
   AiProviderConfig,
   Asset,
+  AutopilotCandidate,
+  AutopilotStatus,
   CampaignMetric,
   ClientEngagementRow,
   Company,
@@ -612,19 +614,69 @@ export function AnalyticsView(props: {
   const [filter, setFilter] = useState<string>("active");
   const [search, setSearch] = useState("");
   const [syncing, setSyncing] = useState(false);
+  const [autopilot, setAutopilot] = useState<AutopilotStatus | null>(null);
+  const [candidates, setCandidates] = useState<AutopilotCandidate[]>([]);
+  const [showPreview, setShowPreview] = useState(false);
+  const [savingAutopilot, setSavingAutopilot] = useState(false);
 
   const loadEngagement = useCallback(async (activeFilter: string) => {
     try {
-      const [ov, list] = await Promise.all([
+      const [ov, list, ap] = await Promise.all([
         api.getEngagementOverview(),
         api.listClientEngagement(activeFilter, 250),
+        api.getAutopilotStatus(),
       ]);
       setOverview(ov);
       setRows(list);
+      setAutopilot(ap);
     } catch {
       // Ignore outside Tauri
     }
   }, []);
+
+  const handleToggleAutopilot = async () => {
+    if (!autopilot) return;
+    setSavingAutopilot(true);
+    try {
+      const next = await api.saveAutopilotConfig({
+        ...autopilot.config,
+        enabled: !autopilot.config.enabled,
+      });
+      setAutopilot(next);
+      onNotify?.(
+        next.config.enabled
+          ? `Outreach Autopilot ENABLED (warm-up cap: ${next.effective_daily_cap}/day, spaced ${next.config.min_spacing_minutes}m apart).`
+          : "Outreach Autopilot PAUSED.",
+      );
+    } catch (err) {
+      onNotify?.(`Autopilot toggle error: ${String(err)}`);
+    } finally {
+      setSavingAutopilot(false);
+    }
+  };
+
+  const handlePreviewCandidates = async () => {
+    try {
+      const list = await api.previewAutopilotCandidates(15);
+      setCandidates(list);
+      setShowPreview(true);
+    } catch (err) {
+      onNotify?.(`Preview error: ${String(err)}`);
+    }
+  };
+
+  const handleRunAutopilotOnce = async () => {
+    setSavingAutopilot(true);
+    try {
+      const res = await api.runAutopilotCycleNow();
+      await loadEngagement(filter);
+      onNotify?.(`Autopilot: ${res.note}`);
+    } catch (err) {
+      onNotify?.(`Autopilot error: ${String(err)}`);
+    } finally {
+      setSavingAutopilot(false);
+    }
+  };
 
   useEffect(() => {
     void loadEngagement(filter);
@@ -658,6 +710,138 @@ export function AnalyticsView(props: {
 
   return (
     <div className="space-y-4">
+      <div className="rounded-lg border border-hairline bg-surface p-4 text-xs">
+        <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
+          <div>
+            <div className="flex items-center gap-2">
+              <h3 className="font-semibold">Outreach Autopilot & Warm-Up</h3>
+              <span
+                className={`rounded-full border px-2 py-0.5 text-[10px] font-semibold ${
+                  autopilot?.config.enabled
+                    ? "border-emerald-500/30 bg-emerald-500/15 text-emerald-700 dark:text-emerald-300"
+                    : "border-amber-500/30 bg-amber-500/15 text-amber-700 dark:text-amber-300"
+                }`}
+              >
+                {autopilot?.config.enabled ? "ACTIVE" : "PAUSED (READY)"}
+              </span>
+            </div>
+            <p className="text-[11px] text-muted">
+              Sender: <span className="font-mono">{autopilot?.sender_email ?? "Not configured"}</span>
+              {autopilot ? ` · Week ${autopilot.warmup_week} warm-up cap ${autopilot.effective_daily_cap}/day · Min ${autopilot.config.min_spacing_minutes}m spacing · 1 per company` : ""}
+              {autopilot?.last_note ? ` · ${autopilot.last_note}` : ""}
+            </p>
+          </div>
+          <div className="flex flex-wrap gap-1.5">
+            <button
+              type="button"
+              onClick={handlePreviewCandidates}
+              className="rounded border border-hairline bg-canvas px-2.5 py-1.5 text-[11px] font-medium hover:bg-surface"
+            >
+              Preview next 15 leads
+            </button>
+            <button
+              type="button"
+              onClick={handleRunAutopilotOnce}
+              disabled={savingAutopilot || !autopilot?.config.enabled}
+              className="rounded border border-hairline bg-canvas px-2.5 py-1.5 text-[11px] font-medium hover:bg-surface disabled:opacity-50"
+            >
+              Run 1 cycle
+            </button>
+            <button
+              type="button"
+              onClick={handleToggleAutopilot}
+              disabled={savingAutopilot || !autopilot}
+              className={`rounded px-3 py-1.5 text-[11px] font-semibold text-white disabled:opacity-50 ${
+                autopilot?.config.enabled ? "bg-rose-600 hover:bg-rose-700" : "bg-emerald-600 hover:bg-emerald-700"
+              }`}
+            >
+              {autopilot?.config.enabled ? "Pause Autopilot" : "Enable Autopilot"}
+            </button>
+          </div>
+        </div>
+
+        <div className="grid grid-cols-2 gap-2 sm:grid-cols-5 font-mono text-[11px]">
+          <div className="rounded border border-hairline bg-canvas px-2.5 py-2">
+            <div className="text-[10px] text-muted font-sans">Sent Today</div>
+            <div className="text-sm font-semibold">
+              {autopilot?.sent_today ?? 0} / {autopilot?.effective_daily_cap ?? 20}
+            </div>
+            <div className="text-[10px] text-muted">{autopilot?.remaining_today ?? 20} remaining</div>
+          </div>
+          <div className="rounded border border-hairline bg-canvas px-2.5 py-2">
+            <div className="text-[10px] text-muted font-sans">This Month</div>
+            <div className="text-sm font-semibold">
+              {autopilot?.sent_this_month ?? 0} / {(autopilot?.config.monthly_provider_cap ?? 12000).toLocaleString()}
+            </div>
+            <div className="text-[10px] text-muted">SendPulse plan</div>
+          </div>
+          <div className="rounded border border-hairline bg-canvas px-2.5 py-2">
+            <div className="text-[10px] text-muted font-sans">Clean Buyer Pool</div>
+            <div className="text-sm font-semibold">{autopilot?.eligible_pool_count ?? 0}</div>
+            <div className="text-[10px] text-muted">1 person / company</div>
+          </div>
+          <div className="rounded border border-hairline bg-canvas px-2.5 py-2">
+            <div className="text-[10px] text-muted font-sans">UTC Window</div>
+            <div className="text-sm font-semibold">
+              {String(autopilot?.config.send_window_start_utc ?? 13).padStart(2, "0")}:00–
+              {String(autopilot?.config.send_window_end_utc ?? 21).padStart(2, "0")}:00
+            </div>
+            <div className="text-[10px] text-muted">{autopilot?.in_send_window ? "Open now" : "Queued for window"}</div>
+          </div>
+          <div className="rounded border border-hairline bg-canvas px-2.5 py-2">
+            <div className="text-[10px] text-muted font-sans">Reply Inbox</div>
+            <div className={`text-sm font-semibold ${autopilot?.reply_inbox_connected ? "text-emerald-600" : "text-amber-600"}`}>
+              {autopilot?.reply_inbox_connected ? "Connected" : "Not connected"}
+            </div>
+            <div className="text-[10px] text-muted font-sans">
+              {autopilot?.reply_inbox_connected ? "Auto-reading replies" : "Connect Gmail to read replies"}
+            </div>
+          </div>
+        </div>
+
+        {!autopilot?.reply_inbox_connected && (
+          <div className="mt-2.5 rounded border border-amber-500/30 bg-amber-500/10 px-3 py-1.5 text-[11px] text-amber-800 dark:text-amber-200">
+            Cloudflare forwards <span className="font-mono">hello@cogwright.online</span> replies to Gmail — connect Gmail in <strong>Email Accounts</strong> so AI Sales OS can read client replies automatically and draft smart responses.
+          </div>
+        )}
+
+        {showPreview && (
+          <div className="mt-3 rounded border border-hairline bg-canvas p-2.5">
+            <div className="mb-1.5 flex items-center justify-between">
+              <strong className="text-[11px]">Next {candidates.length} clean decision-makers (anti-duplicate verified, 1/company)</strong>
+              <button type="button" onClick={() => setShowPreview(false)} className="text-[10px] text-muted hover:text-ink">
+                Hide
+              </button>
+            </div>
+            <div className="max-h-52 overflow-y-auto">
+              <table className="w-full text-left text-[10px]">
+                <thead className="border-b border-hairline text-muted">
+                  <tr>
+                    <th className="py-1 pr-2">Person</th>
+                    <th className="py-1 pr-2">Email</th>
+                    <th className="py-1 pr-2">Company</th>
+                    <th className="py-1">Opportunity</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-hairline">
+                  {candidates.map((c) => (
+                    <tr key={c.contact_id}>
+                      <td className="py-1 pr-2 font-medium">{c.full_name}{c.job_title ? ` (${c.job_title})` : ""}</td>
+                      <td className="py-1 pr-2 font-mono">{c.email}</td>
+                      <td className="py-1 pr-2">{c.company_name}{c.country ? ` · ${c.country}` : ""}</td>
+                      <td className="py-1">{c.opp_title}</td>
+                    </tr>
+                  ))}
+                  {candidates.length === 0 && (
+                    <tr><td colSpan={4} className="py-2 text-muted">No uncontacted clean decision-makers in queue.</td></tr>
+                  )}
+                </tbody>
+              </table>
+            </div>
+          </div>
+        )}
+      </div>
+
       <div className="rounded-lg border border-hairline bg-surface p-4 text-xs">
         <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
           <div>

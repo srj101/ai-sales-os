@@ -6,6 +6,8 @@ mod postgres_sync;
 pub use postgres_sync::*;
 mod website_sync;
 pub use website_sync::*;
+mod outreach_autopilot;
+pub use outreach_autopilot::*;
 use analytics::AnalyticsService;
 use asset_manager::AssetManagerService;
 use async_trait::async_trait;
@@ -933,6 +935,7 @@ impl AppServices {
         let sched_db = db.clone();
         let sched_secrets = secrets.clone();
         let sched_bus = bus.clone();
+        let sched_local_ai = local_ai_enabled.clone();
         let sched_backups = paths.backups_dir.clone();
         let sched_interval = discovery_interval_secs.clone();
         let sched_cancel = supervisor.cancel_token();
@@ -1080,6 +1083,7 @@ impl AppServices {
                         let w_db = sched_db.clone();
                         let w_secrets = sched_secrets.clone();
                         let w_flag = web_sync_running.clone();
+                        let w_local_ai = sched_local_ai.load(Ordering::SeqCst);
                         tokio::spawn(async move {
                             let _ = tokio::time::timeout(
                                 Duration::from_secs(30),
@@ -1089,6 +1093,11 @@ impl AppServices {
                             let _ = tokio::time::timeout(
                                 Duration::from_secs(30),
                                 website_sync::run_sendpulse_events_sync(&w_db, &w_secrets),
+                            )
+                            .await;
+                            let _ = tokio::time::timeout(
+                                Duration::from_secs(60),
+                                outreach_autopilot::run_autopilot_cycle(&w_db, &w_secrets, w_local_ai, false),
                             )
                             .await;
                             w_flag.store(false, Ordering::SeqCst);

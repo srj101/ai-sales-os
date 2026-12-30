@@ -1,7 +1,9 @@
 use crate::state::AppState;
 use application::{
-    ClientEngagementRow, ContactExportResult, EngagementOverview, EspSyncConfig, EspSyncResult,
-    PostgresSyncResult, PostgresSyncStatus, SendPulseEventsSyncResult, WebsiteSyncStatus,
+    AutopilotCandidate, AutopilotCycleResult, AutopilotStatus, ClientEngagementRow,
+    ContactExportResult, EngagementOverview, EspSyncConfig, EspSyncResult,
+    OutreachAutopilotConfig, PostgresSyncResult, PostgresSyncStatus, SendPulseEventsSyncResult,
+    WebsiteSyncStatus,
 };
 use tauri::State;
 
@@ -189,6 +191,50 @@ pub async fn list_client_engagement(
     state
         .services
         .list_client_engagement(&state_filter, limit.unwrap_or(200))
+        .await
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub async fn get_autopilot_status(state: State<'_, AppState>) -> Result<AutopilotStatus, String> {
+    state
+        .services
+        .get_autopilot_status()
+        .await
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub async fn save_autopilot_config(
+    config: OutreachAutopilotConfig,
+    state: State<'_, AppState>,
+) -> Result<AutopilotStatus, String> {
+    state
+        .services
+        .save_autopilot_config(config)
+        .await
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub async fn preview_autopilot_candidates(
+    limit: Option<usize>,
+    state: State<'_, AppState>,
+) -> Result<Vec<AutopilotCandidate>, String> {
+    state
+        .services
+        .preview_autopilot_candidates(limit.unwrap_or(15))
+        .await
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub async fn run_autopilot_cycle_now(
+    state: State<'_, AppState>,
+) -> Result<AutopilotCycleResult, String> {
+    state
+        .services
+        .run_autopilot_cycle_now()
         .await
         .map_err(|e| e.to_string())
 }
