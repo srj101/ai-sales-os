@@ -3,12 +3,14 @@ pub mod free_sources;
 pub mod markets;
 pub mod quality;
 pub mod search;
+pub mod syntax_queries;
 
 pub use community_sources::*;
 pub use free_sources::*;
 pub use markets::*;
 pub use quality::*;
 pub use search::*;
+pub use syntax_queries::*;
 
 use async_trait::async_trait;
 use database::{CompanyRepo, Database};

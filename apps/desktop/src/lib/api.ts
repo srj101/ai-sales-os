@@ -403,6 +403,8 @@ export const api = {
   }) => invoke<void>("update_service", payload),
   saveDiscoveryApiKey: (sourceType: string, name: string, apiKey: string) =>
     invoke<DiscoverySource>("save_discovery_api_key", { sourceType, name, apiKey }),
+  saveGoogleCseConfig: (apiKey: string, searchEngineId: string) =>
+    invoke<DiscoverySource>("save_google_cse_config", { apiKey, searchEngineId }),
 
   // Export & External ESP Sync
   exportContactsCsv: (segment: string, format: string, includeSuppressed = false) =>

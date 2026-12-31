@@ -100,6 +100,19 @@ pub async fn save_discovery_api_key(
 }
 
 #[tauri::command]
+pub async fn save_google_cse_config(
+    api_key: String,
+    search_engine_id: String,
+    state: State<'_, AppState>,
+) -> Result<domain::DiscoverySource, String> {
+    state
+        .services
+        .save_google_cse_config(&api_key, &search_engine_id)
+        .await
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
 pub async fn get_agency_profile(
     state: State<'_, AppState>,
 ) -> Result<Option<domain::AgencyProfile>, String> {

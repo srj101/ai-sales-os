@@ -1129,6 +1129,8 @@ export function SettingsView(props: {
   const [serperKey, setSerperKey] = useState("");
   const [braveKey, setBraveKey] = useState("");
   const [placesKey, setPlacesKey] = useState("");
+  const [cseKey, setCseKey] = useState("");
+  const [cseCx, setCseCx] = useState("");
   const [ollama, setOllama] = useState<OllamaStatus | null>(null);
   const [ollamaBusy, setOllamaBusy] = useState(false);
 
@@ -1546,7 +1548,7 @@ export function SettingsView(props: {
               placeholder: "Paste Brave API key...",
               value: braveKey,
               setValue: setBraveKey,
-              tier: "2,000 free queries/mo",
+              tier: "2,000 free/mo · hard guard 60/day · 1,800/mo · smart syntax",
               url: "https://brave.com/search/api/",
             },
             {
@@ -1555,7 +1557,7 @@ export function SettingsView(props: {
               placeholder: "Paste Google Places API key...",
               value: placesKey,
               setValue: setPlacesKey,
-              tier: "Local businesses & maps discovery",
+              tier: "1,000 free/mo · hard guard 25/day · 800/mo",
               url: "https://console.cloud.google.com/apis/library/places-backend.googleapis.com",
             },
           ].map((item) => {
@@ -1613,6 +1615,60 @@ export function SettingsView(props: {
               </div>
             );
           })}
+          {/* Google Custom Search JSON API (Smart Boolean Syntax — 90/day · 2,700/mo free guard) */}
+          <div className="flex flex-wrap items-center gap-2 rounded border border-hairline bg-canvas p-2.5">
+            <div className="min-w-[200px] flex-1">
+              <div className="flex items-center gap-2 font-medium text-ink">
+                <span>Google Custom Search (CSE · Smart Syntax)</span>
+                {hasKeyForSource("google_custom_search") && (
+                  <span className="rounded bg-teal-50 px-1.5 py-0.5 font-mono text-[10px] text-teal-800">
+                    Key saved
+                  </span>
+                )}
+              </div>
+              <div className="text-[10px] text-muted">
+                100 free Google queries/day · hard guard 90/day · 2,700/mo · runs site:reddit / site:quora / site:linkedin / hiring syntax ·{" "}
+                <button
+                  onClick={() => api.openExternalUrl("https://programmablesearchengine.google.com/controlpanel/all")}
+                  className="text-accent hover:underline"
+                >
+                  Create Search Engine ↗
+                </button>
+              </div>
+            </div>
+            <input
+              type="password"
+              value={cseKey}
+              onChange={(e) => setCseKey(e.target.value)}
+              placeholder={hasKeyForSource("google_custom_search") ? "Update API key (optional)" : "Google API key"}
+              className="w-44 rounded border border-hairline bg-surface px-2.5 py-1.5 font-mono text-[11px]"
+            />
+            <input
+              value={cseCx}
+              onChange={(e) => setCseCx(e.target.value)}
+              placeholder="Search Engine ID (cx)"
+              className="w-44 rounded border border-hairline bg-surface px-2.5 py-1.5 font-mono text-[11px]"
+            />
+            <button
+              onClick={async () => {
+                if (!cseCx.trim()) {
+                  onNotify("Enter your Google Search Engine ID (cx) from Programmable Search Engine.");
+                  return;
+                }
+                try {
+                  await api.saveGoogleCseConfig(cseKey.trim(), cseCx.trim());
+                  setCseKey("");
+                  onNotify("Saved Google Custom Search (CSE) with 90/day · 2,700/mo free-tier guard!");
+                  await onRefresh();
+                } catch (err) {
+                  onNotify(`Save failed: ${String(err)}`);
+                }
+              }}
+              className="rounded bg-accent px-3 py-1.5 font-medium text-white hover:bg-blue-800"
+            >
+              Save CSE
+            </button>
+          </div>
         </div>
       </div>
 

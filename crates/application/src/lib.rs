@@ -425,6 +425,20 @@ impl JobHandler for DiscoveryJobHandler {
                 .await?
             }
             "google_custom_search" => {
+                let daily_cap = cfg["daily_request_cap"].as_u64().unwrap_or(90);
+                let monthly_cap = cfg["monthly_request_cap"].as_u64().unwrap_or(2700);
+                match reserve_metered_discovery_quota(&self.db, &source.id, daily_cap, monthly_cap).await {
+                    Ok((d, m)) => {
+                        emit_progress(
+                            "quota_ok",
+                            format!("Google CSE free-tier usage: {d}/{daily_cap} today · {m}/{monthly_cap} this month"),
+                        );
+                    }
+                    Err(msg) => {
+                        emit_progress("quota_guard", msg);
+                        return Ok(());
+                    }
+                }
                 let kc_ref = cfg["keychain_reference"].as_str().ok_or_else(|| {
                     DomainError::Security("google_custom_search missing keychain_reference".into())
                 })?;
@@ -436,19 +450,35 @@ impl JobHandler for DiscoveryJobHandler {
                     .ok_or_else(|| {
                         DomainError::Security(format!("missing or locked API key in Keychain for '{kc_ref}'"))
                     })?;
+                let sq = discovery::next_syntax_query(&query, &location);
+                emit_progress("syntax", format!("Smart Google CSE [{}]: {}", sq.angle, sq.query));
                 let provider = GoogleSearchCseProvider::new(api_key, cx.to_string());
                 <GoogleSearchCseProvider as domain::DiscoveryProvider>::discover(
                     &provider,
                     DiscoveryRequest {
                         source_id: Some(source.id.clone()),
-                        query: query.clone(),
-                        location: Some(location.clone()),
+                        query: sq.query,
+                        location: None,
                         limit,
                     },
                 )
                 .await?
             }
             "brave_search" => {
+                let daily_cap = cfg["daily_request_cap"].as_u64().unwrap_or(60);
+                let monthly_cap = cfg["monthly_request_cap"].as_u64().unwrap_or(1800);
+                match reserve_metered_discovery_quota(&self.db, &source.id, daily_cap, monthly_cap).await {
+                    Ok((d, m)) => {
+                        emit_progress(
+                            "quota_ok",
+                            format!("Brave Search free-tier usage: {d}/{daily_cap} today · {m}/{monthly_cap} this month"),
+                        );
+                    }
+                    Err(msg) => {
+                        emit_progress("quota_guard", msg);
+                        return Ok(());
+                    }
+                }
                 let kc_ref = cfg["keychain_reference"].as_str().ok_or_else(|| {
                     DomainError::Security("brave_search missing keychain_reference".into())
                 })?;
@@ -457,13 +487,15 @@ impl JobHandler for DiscoveryJobHandler {
                     .ok_or_else(|| {
                         DomainError::Security(format!("missing or locked API key in Keychain for '{kc_ref}'"))
                     })?;
+                let sq = discovery::next_syntax_query(&query, &location);
+                emit_progress("syntax", format!("Smart Brave Search [{}]: {}", sq.angle, sq.query));
                 let provider = BraveSearchProvider::new(api_key);
                 <BraveSearchProvider as domain::DiscoveryProvider>::discover(
                     &provider,
                     DiscoveryRequest {
                         source_id: Some(source.id.clone()),
-                        query: query.clone(),
-                        location: Some(location.clone()),
+                        query: sq.query,
+                        location: None,
                         limit,
                     },
                 )
@@ -1378,6 +1410,12 @@ impl AppServices {
             .into_iter()
             .find(|s| s.source_type == source_type);
         let id = existing.as_ref().map(|s| s.id.clone());
+        let (default_daily, default_monthly) = match source_type {
+            "google_places" => (25, 800),
+            "google_custom_search" => (90, 2700),
+            "brave_search" => (60, 1800),
+            _ => (100, 3000),
+        };
         let cfg = existing
             .as_ref()
             .and_then(|s| s.configuration_json.clone())
@@ -1385,7 +1423,9 @@ impl AppServices {
                 serde_json::json!({
                     "limit": 15,
                     "auto_research": true,
-                    "min_quality_score": 40
+                    "min_quality_score": 40,
+                    "daily_request_cap": default_daily,
+                    "monthly_request_cap": default_monthly,
                 })
                 .to_string()
             });
@@ -1395,6 +1435,52 @@ impl AppServices {
             source_type.to_string(),
             cfg,
             Some(api_key.trim().to_string()),
+            true,
+        )
+        .await
+    }
+
+    /// Saves Google Programmable Search (CSE) API key in Keychain + non-secret Search Engine ID (`cx`)
+    /// with a hard `90/day · 2,700/mo` free-tier cap (safely under Google's 100/day free limit).
+    pub async fn save_google_cse_config(
+        &self,
+        api_key: &str,
+        search_engine_id: &str,
+    ) -> DomainResult<DiscoverySource> {
+        let cx = search_engine_id.trim();
+        if cx.is_empty() {
+            return Err(DomainError::Validation(
+                "Google Search Engine ID (cx) is required".into(),
+            ));
+        }
+        let existing = self
+            .agency_repo
+            .list_discovery_sources()
+            .await?
+            .into_iter()
+            .find(|s| s.source_type == "google_custom_search");
+        let id = existing.as_ref().map(|s| s.id.clone());
+        let mut cfg_val: serde_json::Value = existing
+            .as_ref()
+            .and_then(|s| s.configuration_json.as_deref())
+            .and_then(|raw| serde_json::from_str(raw).ok())
+            .unwrap_or_else(|| {
+                serde_json::json!({
+                    "limit": 10,
+                    "auto_research": true,
+                    "min_quality_score": 40,
+                    "daily_request_cap": 90,
+                    "monthly_request_cap": 2700,
+                })
+            });
+        cfg_val["search_engine_id"] = serde_json::json!(cx);
+        let key_opt = Some(api_key.trim().to_string()).filter(|k| !k.is_empty());
+        self.save_discovery_source(
+            id,
+            "Google Custom Search (Smart Syntax)".to_string(),
+            "google_custom_search".to_string(),
+            cfg_val.to_string(),
+            key_opt,
             true,
         )
         .await

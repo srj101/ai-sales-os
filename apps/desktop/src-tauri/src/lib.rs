@@ -147,6 +147,7 @@ pub fn run() {
             commands::system::start_ollama_now,
             commands::system::stop_ollama_now,
             commands::system::save_discovery_api_key,
+            commands::system::save_google_cse_config,
             commands::system::get_agency_profile,
             commands::system::save_agency_profile,
             commands::system::update_service,
