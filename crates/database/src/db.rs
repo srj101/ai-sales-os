@@ -19,7 +19,7 @@ impl Database {
                 .map_err(|e| DomainError::Storage(format!("failed creating db dir: {e}")))?;
         }
         let url = format!("sqlite://{}", path.display());
-        Self::open_url(&url, 8).await
+        Self::open_url(&url, 16).await
     }
 
     /// Opens an isolated in-memory SQLite database (single connection so schema persists across calls).
@@ -33,7 +33,7 @@ impl Database {
             .map_err(|e| DomainError::Storage(format!("invalid sqlite url: {e}")))?
             .create_if_missing(true)
             .foreign_keys(true)
-            .busy_timeout(Duration::from_millis(5000));
+            .busy_timeout(Duration::from_millis(10000));
 
         if !is_memory {
             opts = opts

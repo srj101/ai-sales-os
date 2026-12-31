@@ -393,7 +393,7 @@ export function ContactsView(props: {
   const [lastSync, setLastSync] = useState<EspSyncResult | null>(null);
 
   const reloadCurated = () => {
-    api.listCuratedLeads(1500).then(setCurated).catch(() => {});
+    api.listCuratedLeads(5000).then(setCurated).catch(() => {});
   };
 
   useEffect(() => {

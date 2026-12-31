@@ -469,7 +469,11 @@ impl ContactRepo {
              WHERE (ct.email IS NOT NULL AND TRIM(ct.email) != '')
                 OR (ct.linkedin_url IS NOT NULL AND TRIM(ct.linkedin_url) != '')
              ORDER BY
-                CASE WHEN ct.email IS NOT NULL AND TRIM(ct.email) != '' THEN 0 ELSE 1 END ASC,
+                CASE
+                    WHEN ct.email IS NOT NULL AND TRIM(ct.email) != '' AND ct.email_status IN ('verified', 'valid') THEN 0
+                    WHEN ct.email IS NOT NULL AND TRIM(ct.email) != '' THEN 1
+                    ELSE 2
+                END ASC,
                 co.lead_score DESC,
                 CASE ct.seniority
                     WHEN 'c_level' THEN 0
